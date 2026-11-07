@@ -6,6 +6,15 @@
 # =============================================================================
 set -euo pipefail
 
+# 护栏：本机由 supervisord 托管时，裸跑本脚本会与托管实例抢 8787 端口
+# 统一走 deploy.sh；确需裸进程调试设 SHOPLOG_FORCE_RUN=1
+SUP_DIR="${SHOPLOG_SUP_DIR:-$HOME/myapp/supervisor}"
+if [ "${SHOPLOG_FORCE_RUN:-0}" != "1" ] && [ -d "$SUP_DIR" ] && grep -rqs "program:shoppinglog" "$SUP_DIR" 2>/dev/null && pgrep -f supervisord >/dev/null 2>&1; then
+  echo "[run] 检测到 supervisord 正在托管 shoppinglog，请改用: bash scripts/deploy.sh" >&2
+  echo "[run] 确需裸进程调试请设置 SHOPLOG_FORCE_RUN=1" >&2
+  exit 1
+fi
+
 SRC="${SHOPLOG_SRC:-$HOME/project/ShoppingLog}"
 APP="${SHOPLOG_APP:-$HOME/myapp/shoppinglog}"
 PORT="${SHOPLOG_PORT:-8787}"
