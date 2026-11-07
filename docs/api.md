@@ -39,7 +39,7 @@ AIGC:
 | POST | /api/register | 无 | 注册（需系统开关，含密码强度校验） |
 | POST | /api/login | 无 | 登录，返回 token + Set-Cookie |
 | POST | /api/logout | 无 | 退出登录：服务端下发过期 Cookie（HttpOnly 只能服务端清） |
-| POST | /api/mcp | 必选 | MCP（JSON-RPC 2.0）端点，9 个工具；skill / AI 客户端用 |
+| POST | /api/mcp | 必选 | MCP（JSON-RPC 2.0）端点，10 个工具；skill / AI 客户端用 |
 | POST | /api/add | 必选 | 新增记录（传 `item_id` 为复购：只加一条购买记录） |
 | POST | /api/update | 必选 | 修改记录 |
 | POST | /api/delete | 必选 | 删除记录（级联清理其购买记录） |
@@ -214,7 +214,9 @@ POST /api/mcp
 - nginx 侧要点（见 `docs/nginx.shopping.conf.example`）：`/api/mcp` 要**单独放行、不走 `auth_request`**，
   并显式 `proxy_set_header Authorization $http_authorization`；否则 auth_request 子请求拿不到 Bearer，
   MCP 客户端会收到 `/login.html` 的 HTML 而不是 JSON-RPC 响应。
-- 工具清单：`whoami` `list_items` `get_item` `add_item` `update_item` `delete_item` `upload_images` `public_feed` `stats`
+- 工具清单：`whoami` `list_items` `get_item` `add_item` `update_item` `delete_item` `upload_images` `public_feed` `sync_site` `stats`
+- `add_item` / `update_item` 返回 `health_score`、`health_level`、`site_synced`：健康分与站点数据由服务端自动完成，调用方无需再手动触发重建（`sync_site` 仅作补救）。
+- 传入的 `nutrition` 若用 `energy/protein/kcal/带单位字符串` 等非标写法，服务端自动归一为标准键 `energy_kj/protein_g/fat_g/carbs_g/sugar_g/sodium_mg`。
 
 > 工具内部通过回环调用本服务的 `/api/*`，所以权限、可见性、回收站等校验与网页**完全一致**。
 

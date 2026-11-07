@@ -997,6 +997,48 @@ def t_health_on_add(s):
     assert_eq(rows[0][1], hs["level"], "items.health_level 应落库")
 
 
+@case("营养归一化：非标键名 / 千卡 / 带单位字符串自动转标准键")
+def t_nutrition_normalize(s):
+    tok = s.make_user("nutr1", "Nu@123456")
+    iid = s.post("/api/add", {
+        "name": "归一化饼干", "price": 9.9, "category": "食品",
+        "nutrition": {"energy": "1484kJ", "protein": "9.0g", "fat": 0.6,
+                      "carbs": 77, "sugar": 0, "sodium": "164mg"},
+    }, tok)[1]["id"]
+    it = [x for x in s.get("/api/items", tok)[1]["items"] if x["id"] == iid][0]
+    n = it["nutrition"]
+    assert_eq(set(n.keys()) >= {"energy_kj", "protein_g", "fat_g", "carbs_g", "sodium_mg"},
+              True, "应归一化为标准键")
+    assert_eq(n["energy_kj"], 1484.0, "带单位 kJ 应转为数字")
+    assert_eq(n["protein_g"], 9.0, "带单位 g 应转为数字")
+    assert_eq(n["sodium_mg"], 164.0, "带单位 mg 应转为数字")
+
+    # 千卡自动换算
+    iid2 = s.post("/api/add", {
+        "name": "千卡标注饼干", "price": 9.9, "category": "食品",
+        "nutrition": {"energy_kcal": 240, "protein_g": 5},
+    }, tok)[1]["id"]
+    n2 = [x for x in s.get("/api/items", tok)[1]["items"] if x["id"] == iid2][0]["nutrition"]
+    assert_eq(n2.get("energy_kj"), 1004.2, "240 kcal ≈ 1004.2 kJ")
+
+
+@case("更新：只改扩展字段也要真的落库（曾静默跳过）")
+def t_update_ext_only(s):
+    tok = s.make_user("ext1", "Ex@123456")
+    iid = s.post("/api/add", {
+        "name": "焦饼", "price": 12.9, "category": "食品",
+        "nutrition": BAD_NUTRITION, "ingredients": BAD_INGREDIENTS,
+    }, tok)[1]["id"]
+    code, d = s.post("/api/update", {
+        "id": iid, "nutrition_analysis": "碳水偏高，注意份量。", "eating_method": "开袋即食。",
+    }, tok)
+    assert_eq(code, 200, "更新应成功")
+    assert_true(d.get("health_score") is not None, "更新后应回传健康分")
+    rows = s.sql("SELECT nutrition_analysis, eating_method FROM food_items WHERE item_id=?", (iid,))
+    assert_eq(rows[0][0], "碳水偏高，注意份量。", "nutrition_analysis 应落库")
+    assert_eq(rows[0][1], "开袋即食。", "eating_method 应落库")
+
+
 @case("健康评分：没有营养也没有配料时不硬凑分")
 def t_health_skips_without_data(s):
     tok = s.make_user("hs0", "Hs@123456")

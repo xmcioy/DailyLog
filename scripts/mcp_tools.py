@@ -151,7 +151,10 @@ def t_add_item(api, args):
     res = api("POST", "/add", _clean(item))
     if not res.get("ok"):
         raise RuntimeError(res.get("error") or "新增失败")
-    return {"id": res.get("id"), "ok": True}
+    return {"id": res.get("id"), "ok": True,
+            "health_score": res.get("health_score"),
+            "health_level": res.get("health_level"),
+            "site_synced": (res.get("site") or {}).get("ok")}
 
 
 def t_update_item(api, args):
@@ -173,7 +176,10 @@ def t_update_item(api, args):
     res = api("POST", "/update", body)
     if not res.get("ok"):
         raise RuntimeError(res.get("error") or "更新失败")
-    return {"id": int(iid), "ok": True, "images_removed": res.get("images_removed", 0)}
+    return {"id": int(iid), "ok": True, "images_removed": res.get("images_removed", 0),
+            "health_score": res.get("health_score"),
+            "health_level": res.get("health_level"),
+            "site_synced": (res.get("site") or {}).get("ok")}
 
 
 def t_delete_item(api, args):
@@ -229,6 +235,14 @@ def t_public_feed(api, args):
         })
     return {"total_products": res.get("total"), "page": res.get("page"),
             "pages": res.get("pages"), "groups": out}
+
+
+def t_sync_site(api, args):
+    """重建 site/data.js（写入后服务端已自动执行，此工具用于手动补救）。"""
+    res = api("POST", "/sync-site", {})
+    if not res.get("ok"):
+        raise RuntimeError(res.get("error") or "重建站点数据失败")
+    return {"ok": True, "items": res.get("items")}
 
 
 def t_stats(api, args):
@@ -385,23 +399,17 @@ TOOLS = [
         },
     },
     {
+        "name": "sync_site",
+        "description": "重建展示站点数据文件 site/data.js。写入记录后服务端已自动重建，仅在怀疑数据未上线时手动补救。",
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
+    {
         "name": "stats",
         "description": "统计自己的记录：总数、总花费、分类分布、按月花费。",
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
     },
 ]
 
-HANDLERS = {
-    "whoami": t_whoami,
-    "list_items": t_list_items,
-    "get_item": t_get_item,
-    "add_item": t_add_item,
-    "update_item": t_update_item,
-    "delete_item": t_delete_item,
-    "upload_images": t_upload_images,
-    "public_feed": t_public_feed,
-    "stats": t_stats,
-}
 
 
 # --------------------------------------------------------------------------
@@ -418,6 +426,7 @@ HANDLERS = {
     "upload_images": t_upload_images,
     "public_feed": t_public_feed,
     "stats": t_stats,
+    "sync_site": t_sync_site,
 }
 
 

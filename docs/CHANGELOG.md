@@ -5,6 +5,32 @@
 
 ---
 
+## 0.6.15（2026-11-07）
+
+**修：录入链路要反复返工——营养键名不认、扩展字段改了不生效、站点数据不刷新、MCP 缺工具**
+
+起因是连续几条记录（鳕鱼饼、香酥脆焦饼）每条都要人工补一遍。逐层查下来问题分散在
+服务端、CLI 和 MCP 三处，任何一个环节错都要人工回补，看起来像「技能不好用」。
+
+- **服务端 `server.py`**
+  - 新增 `normalize_nutrition()`：`energy/protein/fat/carbs/sugar/sodium`、中文键、
+    `kcal`、带单位字符串（`1484kJ` / `9.0g`）全部归一成标准键 `energy_kj/protein_g/...`，
+    千卡自动 ×4.184。以前非标键名会静默丢弃，页面营养表空白、健康分偏低。
+  - 修复 `update` 只在传了 `category` 时才写扩展表的问题：仅改 `nutrition_analysis` /
+    `eating_method` 等扩展字段时会被静默跳过（接口却返回 ok）。
+  - `add` / `update` / `delete` 写入后自动重建 `site/data.js` 并回传 `health_score`、
+    `health_level`、`site`；新增 `POST /api/sync-site` 作为手动补救端点。
+- **CLI `shop.py`**：`add` / `update` 补算健康分并按标准键归一化营养，与网站口径一致。
+- **MCP `mcp_tools.py`**
+  - 新增 `sync_site` 工具（手动重建站点数据）。
+  - `add_item` / `update_item` 返回 `health_score` / `health_level` / `site_synced`，
+    调用方可直接判定是否成功，不必再自行核对数据库或页面。
+  - 删掉文件内重复定义的 `HANDLERS`（后一份覆盖前一份，导致 `tools/list` 有新工具、
+    `tools/call` 却报「未知工具」）。
+- **技能 `skill/shopping-log/SKILL.md`**：317 行 → 145 行，收敛为单链路
+  `upload_images → add_item → 本地留档 → 腾讯文档`；删掉已无必要的 `shop.py`
+  手工补写、`sync_site.py` 手跑、字段名排错等返工步骤，新增「故障排查」表。
+
 ## 0.6.14（2026-11-07）
 
 **修：编辑记录时删单张图片，会误触发「删除整条记录」**

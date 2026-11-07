@@ -26,6 +26,7 @@ from datetime import datetime, date, timedelta
 from pathlib import Path
 
 import db
+import health_score
 
 ROOT = Path(os.environ.get("SHOPLOG_ROOT", Path(__file__).resolve().parent.parent))
 DATA_DIR = ROOT / "data"
@@ -270,7 +271,16 @@ def parse_nutrition(text):
     text = text.strip()
     if text.startswith("{"):
         raw = json.loads(text)
-        return {str(k): (None if v in ("", None) else float(v)) for k, v in raw.items()}
+        out = {}
+        for k, v in raw.items():
+            key = NUTRI_ALIAS.get(str(k).strip().lower(), NUTRI_ALIAS.get(str(k).strip()))
+            if not key or v in ("", None):
+                continue
+            m = re.search(r"-?\d+(?:\.\d+)?", str(v))
+            if not m:
+                continue
+            out[key] = float(m.group())
+        return out or None
     out = {}
     for part in re.split(r"[,;，；\n]", text):
         if "=" not in part and ":" not in part:
@@ -437,6 +447,17 @@ def cmd_add(args):
                    json.dumps(images, ensure_ascii=False), args.source,
                    args.purchase_history, args.product_group, args.flavor_name, now,
                    _CUR_USER_ID]
+    # 健康评分：与 HTTP API 走同一套规则模块。CLI 以前完全不算分，
+    # 导致「用脚本录入 → 页面无健康分 → 事后人工 recalc」的反复返工。
+    hs = None
+    if nut or (args.ingredients and str(args.ingredients).strip()):
+        if args.category in ("食品", "零食"):
+            hs = health_score.score_food(nut, args.ingredients)
+        else:
+            hs = health_score.score_cosmetic(args.ingredients)
+    if hs:
+        common_cols += ["health_score", "health_level", "health_reason"]
+        common_vals += [hs["score"], hs["level"], hs["summary"]]
     cur = conn.execute(
         f"INSERT INTO items ({', '.join(common_cols)}) VALUES ({','.join('?' * len(common_cols))})",
         common_vals,
@@ -724,6 +745,25 @@ def cmd_update(args):
             ext_vals["nutrition"] = json.dumps(parse_nutrition(args.nutrition), ensure_ascii=False)
         if args.nutrition_note is not None:
             ext_vals["nutrition_analysis"] = args.nutrition_note
+
+    # 营养/配料变更 → 重算健康分（与 HTTP API 一致，避免页面分数与实际不符）
+    if args.nutrition is not None or getattr(args, "ingredients", None) is not None:
+        nut_now = parse_nutrition(args.nutrition) if args.nutrition is not None else None
+        ing_now = getattr(args, "ingredients", None)
+        if nut_now is None:
+            ex_tbl = CAT_TO_EXT.get(new_cat)
+            if ex_tbl:
+                ex = conn.execute(f"SELECT * FROM {ex_tbl} WHERE item_id=?", (args.id,)).fetchone()
+                if ex:
+                    nut_now = parse_nutrition(ex["nutrition"]) if "nutrition" in ex.keys() else None
+                    ing_now = ing_now if ing_now is not None else (
+                        ex["ingredients"] if "ingredients" in ex.keys() else None)
+        if nut_now or (ing_now and str(ing_now).strip()):
+            hs_now = (health_score.score_food(nut_now, ing_now)
+                      if new_cat in ("食品", "零食") else health_score.score_cosmetic(ing_now))
+            if hs_now:
+                common_fields += ["health_score = ?", "health_level = ?", "health_reason = ?"]
+                common_values += [hs_now["score"], hs_now["level"], hs_now["summary"]]
 
     if not common_fields and not ext_vals and old_ext == target_ext:
         print("没有需要更新的字段")

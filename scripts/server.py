@@ -582,9 +582,82 @@ def jsonify_fields(body):
     """
     for f in ("nutrition", "flavors", "purchase_history", "images"):
         v = body.get(f)
+        if f == "nutrition" and v not in (None, "", {}):
+            # 键名/单位归一化在这里统一做：MCP、网页、脚本三个入口都受益
+            body[f] = json.dumps(normalize_nutrition(v), ensure_ascii=False)
+            continue
         if isinstance(v, (dict, list)):
             body[f] = json.dumps(v, ensure_ascii=False)
     return body
+
+
+NUTRI_ALIASES = {
+    "energy": "energy_kj", "energy_kj": "energy_kj", "energy_kcal": "energy_kj",
+    "kj": "energy_kj", "kcal": "energy_kj", "千焦": "energy_kj", "千卡": "energy_kj",
+    "能量": "energy_kj", "能量(kj)": "energy_kj", "能量(kcal)": "energy_kj",
+    "protein": "protein_g", "protein_g": "protein_g", "蛋白质": "protein_g",
+    "fat": "fat_g", "fat_g": "fat_g", "脂肪": "fat_g",
+    "carbs": "carbs_g", "carb": "carbs_g", "carbohydrate": "carbs_g",
+    "carbohydrates": "carbs_g", "carbs_g": "carbs_g", "碳水化合物": "carbs_g",
+    "sugar": "sugar_g", "sugars": "sugar_g", "sugar_g": "sugar_g", "糖": "sugar_g",
+    "sodium": "sodium_mg", "sodium_mg": "sodium_mg", "钠": "sodium_mg",
+}
+NUTRI_KCAL_KEYS = {"energy_kcal", "kcal", "千卡", "能量(kcal)"}
+NUTRI_ORDER = ("energy_kj", "protein_g", "fat_g", "carbs_g", "sugar_g", "sodium_mg")
+_NUM_RE = re.compile(r"-?\d+(?:\.\d+)?")
+
+
+def _nutri_num(v):
+    """把 '12.5g'、'1250kJ'、'≤5'、'12-15' 之类的值转成数字。"""
+    if v is None or isinstance(v, bool):
+        return None
+    if isinstance(v, (int, float)):
+        return float(v)
+    m = _NUM_RE.search(str(v))
+    if not m:
+        return None
+    try:
+        return float(m.group(0))
+    except ValueError:
+        return None
+
+
+def normalize_nutrition(raw):
+    """营养键名/单位归一化（**历史返工重灾区**）。
+
+    OCR、MCP、手工脚本习惯用 energy/protein/... 或中文键名，而前端
+    nutriTable() 只认 NUTRI_ORDER 里的标准键，非标键会被静默丢弃 ——
+    表现为「录了营养但页面不显示、健康分偏低」。这里在入口统一收口，
+    服务端成为唯一规范源。
+    """
+    d = parse_nutrition(raw)
+    if not d:
+        return d
+    out = {}
+    for k, v in d.items():
+        key = NUTRI_ALIASES.get(str(k).strip().lower()) or NUTRI_ALIASES.get(str(k).strip())
+        n = _nutri_num(v)
+        if not key or n is None:
+            continue
+        if key == "energy_kj" and (str(k).strip().lower() in NUTRI_KCAL_KEYS
+                                   or str(k).strip() in NUTRI_KCAL_KEYS):
+            n = round(n * 4.184, 1)
+        prev = out.get(key)
+        out[key] = round(n, 2) if prev is None else prev
+    # 保序输出，便于 data.js 与菜单元数据阅读
+    return {k: out[k] for k in NUTRI_ORDER + tuple(sorted(set(out) - set(NUTRI_ORDER)))
+            if k in out}
+
+
+def refresh_site():
+    """记录写入后自动重建 site/data.js —— 录入即上线，无需再手跑脚本。"""
+    try:
+        import sync_site
+        n = sync_site.build(quiet=True)
+        return {"ok": True, "items": n}
+    except Exception as e:  # 站点重建失败不应阻断写入
+        print(f"[warn] sync_site 失败: {e}", file=sys.stderr)
+        return {"ok": False, "error": str(e)}
 
 
 def compute_health(fields):
@@ -1081,6 +1154,8 @@ class Handler(BaseHTTPRequestHandler):
             self._handle_update()
         elif path == "/api/delete":
             self._handle_delete()
+        elif path == "/api/sync-site":
+            self._handle_sync_site()
         elif path == "/api/purchase/delete":
             self._handle_purchase_delete()
         elif path == "/api/upload":
@@ -1244,9 +1319,15 @@ class Handler(BaseHTTPRequestHandler):
             psql, pvals = build_purchase_sql(user["id"], item_id, body)
             conn.execute(psql, pvals)
             conn.commit()
+            hs_row = conn.execute(
+                "SELECT health_score, health_level FROM items WHERE id=?",
+                (item_id,)).fetchone()
         finally:
             conn.close()
-        self._send(200, {"ok": True, "id": item_id})
+        self._send(200, {"ok": True, "id": item_id,
+                         "health_score": hs_row["health_score"] if hs_row else None,
+                         "health_level": hs_row["health_level"] if hs_row else None,
+                         "site": refresh_site()})
 
     @require_user
     def _handle_update(self, user):
@@ -1329,24 +1410,43 @@ class Handler(BaseHTTPRequestHandler):
             # 扩展表：
             # - 品类未变 → 增量更新，请求体未提交的字段保留原值
             # - 品类变了 → 迁移：删旧扩展行，在新扩展表按提交字段建行
+            # 扩展表更新不再依赖「是否传了 category」：
+            # 旧实现在只改 nutrition_analysis / eating_method 等扩展字段时
+            # 整段被跳过，表现为「update 返回 ok 但页面/接口仍是旧值」。
             new_cat = body.get("category")
-            if new_cat is not None:
-                old_cat = row["category"] or "其他"
-                old_ext = shop.CAT_TO_EXT.get(old_cat)
-                target_ext = shop.CAT_TO_EXT.get(new_cat)
-                if old_ext and old_ext != target_ext:
-                    # 品类迁移：旧扩展行整体丢弃
-                    conn.execute(f"DELETE FROM {old_ext} WHERE item_id=?", (item_id,))
-                    ext_insert(conn, item_id, new_cat, body)
-                else:
-                    ext_update(conn, item_id, new_cat, body)
+            eff_cat = new_cat or row["category"] or "其他"
+            old_ext = shop.CAT_TO_EXT.get(row["category"] or "其他")
+            target_ext = shop.CAT_TO_EXT.get(eff_cat)
+            if new_cat is not None and old_ext and target_ext and old_ext != target_ext:
+                # 品类迁移：旧扩展行整体丢弃，按新品类重建
+                conn.execute(f"DELETE FROM {old_ext} WHERE item_id=?", (item_id,))
+                ext_insert(conn, item_id, eff_cat, body)
+            else:
+                ext_update(conn, item_id, eff_cat, body)
             conn.commit()
         finally:
             conn.close()
         if removed_files:
             delete_image_files(removed_files)
+        hs_row = None
+        try:
+            _c = connect()
+            hs_row = _c.execute(
+                "SELECT health_score, health_level FROM items WHERE id=?",
+                (item_id,)).fetchone()
+            _c.close()
+        except Exception:
+            pass
         self._send(200, {"ok": True, "updated": item_id,
-                         "images_removed": len(removed_files)})
+                         "health_score": hs_row["health_score"] if hs_row else None,
+                         "health_level": hs_row["health_level"] if hs_row else None,
+                         "images_removed": len(removed_files),
+                         "site": refresh_site()})
+
+    @require_user
+    def _handle_sync_site(self, _user):
+        """手动触发 site/data.js 重建（MCP 的 sync_site 工具走这里）。"""
+        self._send(200, refresh_site())
 
     @require_user
     def _handle_delete(self, user):
@@ -1369,7 +1469,7 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             conn.close()
         delete_image_files(doomed)
-        self._send(200, {"ok": True, "deleted": item_id})
+        self._send(200, {"ok": True, "deleted": item_id, "site": refresh_site()})
 
     # ---- 删除单条购买记录（误记的这一次） ----
     @require_user

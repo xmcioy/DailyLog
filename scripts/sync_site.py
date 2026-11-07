@@ -47,7 +47,12 @@ def row_to_item(row: dict):
     return item
 
 
-def main():
+def build(quiet: bool = False) -> int:
+    """重建 site/data.js，返回条目数。
+
+    服务端（server.py）在每次写入后直接调用本函数，保证「录入即上线」，
+    不再依赖人工补跑脚本 —— 这是历次同步返工的主要来源。
+    """
     con = db.connect()
     joins, ext_cols = shop.ext_join_sql()
     rows = con.execute(
@@ -62,7 +67,8 @@ def main():
 
     SITE_DIR.mkdir(parents=True, exist_ok=True)
     DATA_JS.write_text(payload, encoding="utf-8")
-    print(f"OK: {len(items)} items -> {DATA_JS}")
+    if not quiet:
+        print(f"OK: {len(items)} items -> {DATA_JS}")
 
     # 同步更新 index.html 中 data.js 的版本号，绕过浏览器/Cloudflare 缓存
     # 注意：index.html 是**源码文件**。改写它会产生 git 脏状态，
@@ -73,7 +79,7 @@ def main():
     import subprocess
     index_html = SITE_DIR / "index.html"
     if not index_html.exists():
-        return
+        return len(items)
     try:
         r = subprocess.run(["git", "check-ignore", "-q", "--no-index", "site/index.html"],
                            cwd=str(Path(__file__).resolve().parent.parent),
@@ -85,7 +91,7 @@ def main():
         print("[提示] site/index.html 是受版本管理的源码文件，"
               "已跳过自动改写 data.js 版本号（避免污染 git 工作区）。"
               "如需刷新缓存请手动编辑版本号，或由 .gitignore 忽略该文件。")
-        return
+        return len(items)
     text = index_html.read_text(encoding="utf-8")
     ts = int(time.time())
     new_text = re.sub(r"data\.js\?v=\d+", f"data.js?v={ts}", text)
@@ -94,6 +100,11 @@ def main():
     if new_text != text:
         index_html.write_text(new_text, encoding="utf-8")
         print(f"OK: index.html data.js version -> {ts}")
+    return len(items)
+
+
+def main():
+    build()
 
 
 if __name__ == "__main__":
