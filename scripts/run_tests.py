@@ -920,6 +920,22 @@ def t_shared_star_half(s):
     assert_true("千焦" in d["nutri"], "营养单位应统一为中文（千焦/克/毫克）")
 
 
+@case("编辑弹窗：缩略图 ✕ 不得复用卡片删除的 .del（否则会误删整条记录）")
+def t_thumb_delete_class(s):
+    """0.6.14 修的 bug：卡片「删除整条记录」用 .del + data-id 走全局事件委托，
+    编辑弹窗的缩略图 ✕ 也用了 class="del"（只有 data-idx），于是点一下就会被
+    全局委托当成删记录 → 弹「确定删除「undefined」吗」→ POST /api/delete
+    带 id=null → 服务端 400「缺少 id」。这里用静态断言守住两条不变量。"""
+    html = (ROOT / "site" / "index.html").read_text(encoding="utf-8")
+    assert_true('class="mini-del"' in html, "缩略图删除按钮应使用 .mini-del 类名")
+    assert_true('querySelectorAll(".mini-del")' in html, "缩略图删除事件应绑定 .mini-del")
+    assert_true('<button class="del" type="button" data-idx=' not in html,
+                "缩略图按钮不能再用 .del（会和卡片删除的全局委托撞车）")
+    tail = html.split('closest(".del")')[1][:300]
+    assert_true("dataset.id" in tail,
+                "全局 .del 委托必须校验 data-id，否则没有 id 的 .del 会被当成删记录")
+
+
 @case("建表：品类扩展表列定义 shop.EXT_SCHEMAS 与 docs/schema.sql 一致")
 def t_ext_schema_in_sync(s):
     """两份定义漂移过一次：beauty_items 少列，而 /api/items 的 LEFT JOIN 投影按

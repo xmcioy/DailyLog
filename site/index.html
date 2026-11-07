@@ -186,7 +186,9 @@ table.nutri td.mid{color:var(--warn);font-weight:600}
 .thumb-strip{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
 .mini{position:relative;width:74px;height:74px;border-radius:9px;overflow:hidden;border:1px solid var(--line);background:var(--panel)}
 .mini img{width:100%;height:100%;object-fit:cover;display:block}
-.mini .del{position:absolute;top:2px;right:2px;width:18px;height:18px;border:0;border-radius:50%;background:rgba(0,0,0,.62);color:#fff;font-size:11px;line-height:18px;text-align:center;cursor:pointer;padding:0}
+/* 用 .mini-del 而不是 .del：.del 是「删除整条记录」的全局委托类，
+   两者同名会把「删这张图」误判成「删整个商品」（0.6.14 修） */
+.mini .mini-del{position:absolute;top:2px;right:2px;width:18px;height:18px;border:0;border-radius:50%;background:rgba(0,0,0,.62);color:#fff;font-size:11px;line-height:18px;text-align:center;cursor:pointer;padding:0}
 .mini .up{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.45);color:#fff;font-size:11px}
 .file-row .fname{color:var(--muted);font-size:12px}
 /* ---- 分步表单 ---- */
@@ -880,8 +882,10 @@ document.addEventListener("click",e=>{
     }
     return;
   }
+  // 只有带 data-id 的 .del 才是「删除整条记录」；缩略图的 ✕ 是 .mini-del，
+  // 万一以后又有人复用 .del，这里也不会把图片误删成整条记录（0.6.14 修）
   const del=e.target.closest(".del");
-  if(del){ e.stopPropagation(); delItem(+del.dataset.id, del.dataset.name); }
+  if(del && del.dataset.id){ e.stopPropagation(); delItem(+del.dataset.id, del.dataset.name||""); }
 });
 
 /* 删除商品：调用 API，成功后从数据源移除 */
@@ -958,11 +962,15 @@ function renderThumbs(){
   if(!box) return;
   const items=formImages.map((p,idx)=>
     `<div class="mini"><img src="/${esc(p)}" alt="">
-       <button class="del" type="button" data-idx="${idx}" title="删除这张">✕</button></div>`).join("");
+       <button class="mini-del" type="button" data-idx="${idx}" title="删除这张">✕</button></div>`).join("");
   const busy=uploading>0?'<div class="mini"><div class="up">上传中…</div></div>':"";
   box.innerHTML=items+busy;
-  box.querySelectorAll(".del").forEach(b=>{
-    b.onclick=()=>{ formImages.splice(+b.dataset.idx,1); renderThumbs(); updateImgHint(); };
+  box.querySelectorAll(".mini-del").forEach(b=>{
+    b.onclick=ev=>{
+      ev.stopPropagation();                 // 别冒泡到「删除整条记录」的全局委托
+      formImages.splice(+b.dataset.idx,1);
+      renderThumbs(); updateImgHint();
+    };
   });
 }
 function updateImgHint(){
