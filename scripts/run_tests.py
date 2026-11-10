@@ -420,6 +420,62 @@ def t_update_keeps_ext(s):
     assert_eq(after["name"], "改名了", "名称应已更新")
 
 
+@case("多口味：两个口味各自营养表/配料表必须分开记")
+def t_flavors_multi(s):
+    tok = s.make_user("fv", "Fv@123456")
+    code, d = s.post("/api/add", {
+        "name": "双拼猪肉渣", "price": 19.9, "category": "食物",
+        "nutrition": {"energy_kj": 2514, "protein_g": 27.6, "fat_g": 43.5,
+                      "carbs_g": 25.6, "sodium_mg": 390},
+        "ingredients": "猪肉、白砂糖、食用盐",
+        "flavors": [
+            {"flavor": "香辣味", "spec": "80g",
+             "nutrition": {"能量": "2480kJ", "蛋白质": "26.0g", "脂肪": "45.0g",
+                           "碳水化合物": "24.0g", "钠": "820mg"},
+             "ingredients": "猪肉、辣椒粉、白砂糖、味精"},
+            {"flavor": "烧烤味", "spec": "80g",
+             "nutrition": {"energy_kj": 2514, "protein_g": 27.6, "fat_g": 43.5,
+                           "carbs_g": 25.6, "sodium_mg": 390},
+             "ingredients": "猪肉、烧烤调料、白砂糖"},
+        ]}, tok)
+    assert_eq(code, 200, "多口味新增应成功")
+    iid = d["id"]
+    it = [x for x in s.get("/api/items", tok)[1]["items"] if x["id"] == iid][0]
+    fl = it.get("flavors")
+    assert_true(isinstance(fl, list) and len(fl) == 2, "flavors 应为 2 个口味对象")
+    names = [f.get("flavor") for f in fl]
+    assert_eq(names, ["香辣味", "烧烤味"], "口味名与顺序应保留")
+    spicy = fl[0]
+    assert_eq(spicy.get("ingredients"), "猪肉、辣椒粉、白砂糖、味精", "口味配料表应独立保存")
+    assert_eq(spicy["nutrition"].get("energy_kj"), 2480, "口味营养表应按标准键归一化")
+    assert_eq(spicy["nutrition"].get("sodium_mg"), 820, "口味钠值应独立保存")
+    assert_eq(spicy.get("spec"), "80g", "口味规格应保存")
+    # 分口味评分取最低：香辣味钠更高、蛋白略低，应成为商品分来源
+    assert_true(it.get("health_score") is not None, "应算出健康分")
+    assert_true("香辣味" in (it.get("health_reason") or ""), "评分理由应注明最低分口味")
+
+
+@case("多口味：营养表内嵌口味子表应自动拆到 flavors（不丢数据）")
+def t_flavors_legacy_nested(s):
+    tok = s.make_user("fv2", "Fv2@12345")
+    code, d = s.post("/api/add", {
+        "name": "双拼猪肉渣(旧写法)", "price": 19.9, "category": "食物",
+        "nutrition": {"benchmark": "每100克", "energy_kj": 2514, "protein_g": 27.6,
+                      "fat_g": 43.5, "carbs_g": 25.6, "sodium_mg": 390,
+                      "_flavor": "烧烤味",
+                      "香辣味_每100克": {"energy_kj": 2480, "protein_g": 26.0,
+                                       "fat_g": 45.0, "carbs_g": 24.0, "sodium_mg": 820}},
+    }, tok)
+    assert_eq(code, 200, "旧写法新增应成功（不报错）")
+    it = [x for x in s.get("/api/items", tok)[1]["items"] if x["id"] == d["id"]][0]
+    fl = it.get("flavors") or []
+    got = {f.get("flavor"): f.get("nutrition") for f in fl}
+    assert_true("烧烤味" in got, "顶层表标记的口味应保留")
+    assert_true("香辣味" in got, "嵌套子表口味不应被丢弃")
+    assert_eq(got["香辣味"].get("sodium_mg"), 820, "嵌套表钠值应完整迁出")
+    assert_eq(it.get("nutrition"), None, "顶层表已迁为口味表时不应残留半张表")
+
+
 @case("权限：改他人记录应被拒")
 def t_update_others(s):
     a = s.make_user("ua2", "Ua@123456")
@@ -540,6 +596,9 @@ def t_purchase_delete(s):
 # ---------------------------------------------------------------- 本轮新增
 PNG_1PX = ("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8"
            "z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
+# 4x2 非正方形 PNG：用来验证旋转后宽高互换（1x1 图看不出方向）
+PNG_4X2 = ("iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAIAAADwyuo0AAAAFElEQVR4nGP4z8DAAMb//0MZ"
+           "UA4Aep8J984HxOcAAAAASUVORK5CYII=")
 
 
 @case("首次部署：自动建默认管理员，凭 INITIAL_ADMIN.txt 即可登录")
@@ -625,6 +684,46 @@ def t_image_traversal(s):
     for bad in ("images/../../etc/passwd", "/etc/passwd", "../data/shopping.db", "data/x.jpg"):
         code, _ = s.post("/api/images/delete", {"path": bad}, tok)
         assert_eq(code, 400, f"越界路径应被拒: {bad}")
+
+
+@case("图片：原地旋转 90° 后宽高互换、路径不变；非 90 倍数与越界路径被拒")
+def t_image_rotate(s):
+    tok = s.make_user("img3", "Img@123456")
+    code, d = s.post("/api/images", {"images": [PNG_4X2], "purchase_date": "2026-10-02",
+                                     "name": "旋转测试图"}, tok)
+    assert_eq(code, 200, "预上传应成功")
+    path = d["images"][0]
+    abs_path = s.app / path
+
+    def size(p):
+        out = subprocess.run(["sips", "-g", "pixelWidth", "-g", "pixelHeight", str(p)],
+                             capture_output=True, text=True)
+        w = re.search(r"pixelWidth:\s*(\d+)", out.stdout)
+        h = re.search(r"pixelHeight:\s*(\d+)", out.stdout)
+        return (int(w.group(1)), int(h.group(1)))
+
+    assert_eq(size(abs_path), (4, 2), "上传原图应为 4x2")
+
+    code, d2 = s.post("/api/images/rotate", {"path": path, "degrees": 90}, tok)
+    assert_eq(code, 200, "旋转应成功")
+    assert_eq(d2.get("path"), path, "旋转必须原地覆盖，路径不能变（记录里存的是这个路径）")
+    assert_true(abs_path.is_file(), "旋转后文件仍应存在")
+    assert_eq(size(abs_path), (2, 4), "顺时针 90° 后宽高应互换为 2x4")
+
+    # 逆时针再转回去，尺寸还原
+    assert_eq(s.post("/api/images/rotate", {"path": path, "degrees": -90}, tok)[0], 200,
+              "逆时针旋转应成功")
+    assert_eq(size(abs_path), (4, 2), "逆时针 90° 应转回 4x2")
+
+    # 非法角度与越界路径
+    assert_eq(s.post("/api/images/rotate", {"path": path, "degrees": 45}, tok)[0], 400,
+              "非 90 度倍数应拒绝")
+    assert_eq(s.post("/api/images/rotate",
+                     {"path": "images/../../etc/passwd", "degrees": 90}, tok)[0], 400,
+              "越界路径应拒绝")
+    assert_eq(s.post("/api/images/rotate",
+                     {"path": "images/2026-10/不存在.jpg", "degrees": 90}, tok)[0], 404,
+              "文件不存在应返回 404")
 
 
 @case("公开广场：按商品分组分页，同款不跨页")
@@ -920,6 +1019,118 @@ def t_shared_star_half(s):
     assert_true("千焦" in d["nutri"], "营养单位应统一为中文（千焦/克/毫克）")
 
 
+@case("展示层：排序以「单元」为单位，多口味组按第一个口味参与排序（node 实跑 index.html）")
+def t_unit_sort(s):
+    """0.6.18 修的 bug：先对 item 排序再聚合成组，组位置随组内哪条记录排在前面而漂移，
+    tab 顺序也跟着跳。这里断言组单元只用第一个口味（最早录入）的字段参与排序。"""
+    html = (ROOT / "site" / "index.html").read_text(encoding="utf-8")
+    node = shutil.which("node")
+    if not node:
+        assert_true("function sortUnits" in html, "缺少单元级排序 sortUnits")
+        assert_true("function unitVal" in html, "缺少 unitVal")
+        return
+
+    js = r"""
+    const html = __HTML__;
+    function grab(name){
+      const i = html.indexOf("function " + name + "(");
+      if (i < 0) throw new Error("missing " + name);
+      let depth = 0, started = false;
+      for (let j = i; j < html.length; j++){
+        const ch = html[j];
+        if (ch === "{"){ depth++; started = true; }
+        else if (ch === "}"){ depth--; if (started && depth === 0) return html.slice(i, j+1); }
+      }
+      throw new Error("unbalanced " + name);
+    }
+    eval(grab("buildUnits")); eval(grab("unitHead")); eval(grab("unitVal")); eval(grab("sortUnits"));
+    const items = [
+      {id:11, name:"单A", price:10, purchase_date:"2026-10-01", rating:4},
+      {id:21, name:"组-口味1", price:2, purchase_date:"2026-10-24", rating:3, product_group:"g1", flavor_name:"桂花"},
+      {id:5,  name:"单B", price:5, purchase_date:"2026-11-07", rating:5},
+      {id:22, name:"组-口味2", price:20, purchase_date:"2026-11-01", rating:5, product_group:"g1", flavor_name:"茉莉"}
+    ];
+    const name = u => u.type === "group" ? "G" : u.item.name;
+    const seq = k => sortUnits(buildUnits(items), k).map(name);
+    const g = sortUnits(buildUnits(items), "price").find(u => u.type === "group");
+    console.log(JSON.stringify({
+      price: seq("price"), priceAsc: seq("priceAsc"),
+      date: seq("date"), dateAsc: seq("dateAsc"), rating: seq("rating"),
+      tabs: g.items.map(x => x.flavor_name), headId: g.items[0].id
+    }));
+    """
+    js = js.replace("__HTML__", json.dumps(html))
+    r = subprocess.run([node, "-e", js], capture_output=True, text=True, timeout=60)
+    assert_eq(r.returncode, 0, f"index.html 排序逻辑在 node 下执行失败：{r.stderr[:300]}")
+    d = json.loads(r.stdout.strip().splitlines()[-1])
+
+    # 组内口味恒按 id 升序，「第一个口味」不随排序漂移
+    assert_eq(d["headId"], 21, "组内第一个口味应为最早录入（id 最小）那条")
+    assert_eq(d["tabs"], ["桂花", "茉莉"], "组内 tab 顺序应固定为录入顺序")
+    # 组单元只按第一个口味（price=2）参与排序，不受组内另一口味 price=20 影响
+    assert_eq(d["price"], ["单A", "单B", "G"], "价格↓ 应按首口味 2 排在最后")
+    assert_eq(d["priceAsc"], ["G", "单B", "单A"], "价格↑ 应按首口味 2 排在最前")
+    assert_eq(d["date"], ["单B", "G", "单A"], "日期↓ 应按首口味 10-24 定位组")
+    assert_eq(d["dateAsc"], ["单A", "G", "单B"], "日期↑ 应按首口味 10-24 定位组")
+    # 评分↓ 取首口味 rating=3，而不是组内更高的 5
+    assert_eq(d["rating"], ["单B", "单A", "G"], "评分↓ 应取首口味 rating，不得取组内最高分")
+
+
+@case("更新：评分与评价可改写且互不覆盖（含半星 / 0 分未评分）")
+def t_update_rating_review(s):
+    """0.6.22 用户反馈「网页编辑改不了评分星级和评价」——
+    前端缺评分控件，后端 /api/update 白名单本已含 rating/review，这里锁死后端语义。"""
+    tok = s.make_user("ur", "Ur@123456")
+    iid = s.post("/api/add", {"name": "测试薯片", "price": 6.5, "category": "食物",
+                              "purchase_date": "2026-11-01"}, tok)[1]["id"]
+
+    def cur():
+        return [x for x in s.get("/api/items", tok)[1]["items"] if x["id"] == iid][0]
+
+    code, _ = s.post("/api/update", {"id": iid, "rating": 3.5, "review": "有点咸"}, tok)
+    assert_eq(code, 200, "更新评分与评价应成功")
+    it = cur()
+    assert_eq(it["rating"], 3.5, "半星评分 3.5 应原样落库（不得取整）")
+    assert_eq(it["review"], "有点咸", "评价应落库")
+
+    # 只改评分：未提交的 review 不能被清空
+    s.post("/api/update", {"id": iid, "rating": 4}, tok)
+    it = cur()
+    assert_eq(it["rating"], 4.0, "评分应更新为 4")
+    assert_eq(it["review"], "有点咸", "只改评分不应清空评价")
+
+    # 只改评价：评分不能丢
+    s.post("/api/update", {"id": iid, "review": "其实还挺脆"}, tok)
+    it = cur()
+    assert_eq(it["rating"], 4.0, "只改评价不应清空评分")
+    assert_eq(it["review"], "其实还挺脆", "评价应更新")
+
+    # 0 表示「未评分」，前端清除按钮走的就是这条路径
+    s.post("/api/update", {"id": iid, "rating": 0}, tok)
+    assert_eq(cur()["rating"], 0, "0 分应落库（前端按未评分渲染）")
+
+
+@case("编辑弹窗：评分控件存在且编辑态可见、保存提交 rating（0.6.22 回归）")
+def t_edit_rating_field(s):
+    html = (ROOT / "site" / "index.html").read_text(encoding="utf-8")
+    assert_true('id="fRating"' in html, "缺评分滑块 #fRating")
+    assert_true('id="fRatingStars"' in html, "缺星级预览容器")
+    assert_true("function syncRating(" in html, "缺 syncRating 渲染函数")
+    assert_true("function setRating(" in html, "缺 setRating 回填函数")
+    assert_true("rating:ratingValue()" in html, "submitItem 未提交 rating，改了也不落库")
+    # 评分行不得带 only-new，否则编辑态会被 setEntryMode/编辑分支隐藏
+    line = [l for l in html.splitlines() if 'id="fRating"' in l][0]
+    assert_true("only-new" not in line, "评分行不能加 .only-new（编辑态会被隐藏）")
+    # 编辑弹窗必须回填原评分，否则一保存就把已有评分覆盖成 0
+    seg = html.split("function openEditModal")[1].split("function submitItem")[0]
+    assert_true("setRating(it.rating" in seg, "openEditModal 未回填 rating，保存会清零")
+    assert_true('document.getElementById("fReview").value=it.review' in seg,
+                "openEditModal 未回填评价")
+    # 提交体里 review 必须仍在（注册过 rating 时误删 review 会导致评价丢失）
+    body = html.split("function submitItem")[1].split("if(isReuse)")[0]
+    assert_true("review," in body, "submitItem 的 base 缺 review 字段")
+
+
 @case("编辑弹窗：缩略图 ✕ 不得复用卡片删除的 .del（否则会误删整条记录）")
 def t_thumb_delete_class(s):
     """0.6.14 修的 bug：卡片「删除整条记录」用 .del + data-id 走全局事件委托，
@@ -1022,6 +1233,48 @@ def t_nutrition_normalize(s):
     assert_eq(n2.get("energy_kj"), 1004.2, "240 kcal ≈ 1004.2 kJ")
 
 
+@case("营养：整段中文营养成分表字符串能自动解析（不再静默存 null）")
+def t_nutrition_text(s):
+    tok = s.make_user("nutr2", "Nu@123456")
+    text = ("每100g：能量1777kJ(≈425kcal)、蛋白质4.5g、脂肪15.3g、"
+            "碳水化合物63.5g、糖3.2g、膳食纤维5.6g、钠798mg")
+    iid = s.post("/api/add", {
+        "name": "文本营养薯脆", "price": 3.5, "category": "食物",
+        "nutrition": text,
+    }, tok)[1]["id"]
+    n = [x for x in s.get("/api/items", tok)[1]["items"] if x["id"] == iid][0]["nutrition"]
+    assert_eq(n is not None, True, "文本营养串必须落库，不能是 null")
+    assert_eq(n["energy_kj"], 1777.0, "能量按 kJ 直取")
+    assert_eq(n["fat_g"], 15.3, "脂肪取总量，不能被其他脂肪标签干扰")
+    assert_eq(n["fiber_g"], 5.6, "膳食纤维独立成键")
+    assert_eq(n["sodium_mg"], 798.0, "钠按 mg 存储")
+
+
+@case("营养：无法解析时必须 400 报错而不是写 null 抹掉数据")
+def t_nutrition_reject(s):
+    tok = s.make_user("nutr3", "Nu@123456")
+    code, body = s.post("/api/add", {
+        "name": "垃圾营养", "price": 1, "category": "食物",
+        "nutrition": "随便一段没有任何营养标签的话",
+    }, tok)
+    assert_eq(code, 400, "无法解析的营养应返回 400")
+    assert_eq("nutrition" in (body.get("error") or ""), True, "错误信息应指向 nutrition")
+
+
+@case("健康评分：食物走食品规则，不能落入化妆品成分评分")
+def t_health_food_rule(s):
+    tok = s.make_user("nutr4", "Nu@123456")
+    iid = s.post("/api/add", {
+        "name": "食品评分薯片", "price": 3.5, "category": "食物",
+        "ingredients": "马铃薯雪花全粉、植物油、食用香精",
+        "nutrition": {"energy_kj": 1777, "protein_g": 4.5, "fat_g": 15.3,
+                      "carbs_g": 63.5, "sodium_mg": 798},
+    }, tok)[1]["id"]
+    it = [x for x in s.get("/api/items", tok)[1]["items"] if x["id"] == iid][0]
+    assert_eq("头皮" in (it.get("health_reason") or ""), False, "食品不应出现化妆品话术")
+    assert_eq(it["health_score"] is not None, True, "食品应算出分数")
+
+
 @case("更新：只改扩展字段也要真的落库（曾静默跳过）")
 def t_update_ext_only(s):
     tok = s.make_user("ext1", "Ex@123456")
@@ -1067,10 +1320,18 @@ def t_health_on_update(s):
     after = [x for x in s.get("/api/items", tok)[1]["items"] if x["id"] == iid][0]
     assert_true(after["health_score"] < mid["health_score"], "营养变差后分数应继续下降")
     assert_eq(after["health_grade"], "D", "高油高钠应是 D 档")
-    # 人工复核过的分（显式传 health_score）不被覆盖
+    # 评分只由服务端产出：普通用户传 health_score 一律丢弃并重算
     s.post("/api/update", {"id": iid, "health_score": 88}, tok)
     manual = [x for x in s.get("/api/items", tok)[1]["items"] if x["id"] == iid][0]
-    assert_eq(manual["health_score"], 88.0, "显式传的分应保留（人工复核优先）")
+    assert_eq(manual["health_score"], after["health_score"],
+              "普通用户传的分应被丢弃并按营养/配料重算")
+    # 管理员人工复核：显式 force_health=true 才允许覆盖（update 仅限本人记录）
+    admin = s.make_user("hsroot", "Hs@123456", admin=True)
+    aid = s.post("/api/add", {"name": "管理员复核样", "price": 1, "category": "食物",
+                              "nutrition": BAD_NUTRITION, "ingredients": BAD_INGREDIENTS}, admin)[1]["id"]
+    s.post("/api/update", {"id": aid, "health_score": 88, "force_health": True}, admin)
+    forced = [x for x in s.get("/api/items", admin)[1]["items"] if x["id"] == aid][0]
+    assert_eq(forced["health_score"], 88.0, "管理员 force_health=true 时复核分应保留")
 
 
 @case("公开广场：按健康档次 A/B/C/D 筛选")
@@ -1123,6 +1384,69 @@ def t_grade_bands_consistent(s):
     for score, grade in json.loads(r.stdout.strip().splitlines()[-1]):
         assert_eq(grade, health_score.grade_of(score)[0],
                   f"前端与后端在 {score} 分的档次不一致（前端 {grade}）")
+
+
+@case("MCP：add_item 分类必填、非法值被拒、「食品」归一为「食物」")
+def t_mcp_category_required(s):
+    tok = s.make_user("cat1", "Cat@123456")
+
+    def call(arguments):
+        return s.post("/api/mcp", {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                   "params": {"name": "add_item", "arguments": arguments}},
+                      token=tok)
+
+    # 1) 缺分类：必须报错，且不能落库
+    code, d = call({"name": "无分类锅巴", "price": 9.9})
+    assert_eq(code, 200, "MCP 调用本身应 200")
+    assert_eq(d["result"]["isError"], True, "缺 category 应报错（不能默默写库）")
+    assert_true("category" in d["result"]["content"][0]["text"], "错误信息应说明 category")
+    assert_eq(len(s.sql("SELECT id FROM items WHERE name='无分类锅巴'")), 0, "报错时不应落库")
+
+    # 2) 枚举外的值：同样报错
+    code, d = call({"name": "乱分类锅巴", "price": 9.9, "category": "零食锅巴"})
+    assert_eq(d["result"]["isError"], True, "非法分类应报错")
+    assert_eq(len(s.sql("SELECT id FROM items WHERE name='乱分类锅巴'")), 0, "非法分类不应落库")
+
+    # 3) 「食品」是常见误写：自动归一到前端枚举里的「食物」
+    code, d = call({"name": "咸蛋黄黑米锅巴", "price": 13.7, "category": "食品"})
+    assert_eq(d["result"]["isError"], False, "「食品」应被归一为「食物」并成功")
+    iid = json.loads(d["result"]["content"][0]["text"])["id"]
+    rows = s.sql("SELECT category FROM items WHERE id=?", (iid,))
+    assert_eq(rows[0][0], "食物", "落库分类应是归一后的「食物」")
+    # 归一后要能命中扩展表路由（食品扩展字段真的写进 food_items）
+    code, d = call({"name": "归一路由饼干", "price": 8.8, "category": "食品",
+                    "nutrition": {"energy_kj": 1800, "fat_g": 20}, "ingredients": "小麦粉、植物油"})
+    iid2 = json.loads(d["result"]["content"][0]["text"])["id"]
+    assert_eq(len(s.sql("SELECT item_id FROM food_items WHERE item_id=?", (iid2,))), 1,
+              "归一后的分类应命中 food_items 扩展表")
+
+
+@case("分类纠正：其他→食物 仅改分类也补建 food_items 行")
+def t_cat_fix_creates_ext_row(s):
+    """历史脏数据纠正：分类由「其他」改成「食物」时，即使不传扩展字段也要补建 food_items 行。
+
+    曾经踩过：id=31 鳕鱼饼分类是「其他」，改成「食物」后 food_items 仍无行，
+    规格/标准号等字段无处落盘，页面长期空白。
+    """
+    tok = s.make_user("cat2", "Cat@123456")
+    def call(name, arguments):
+        return s.post("/api/mcp", {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                   "params": {"name": name, "arguments": arguments}},
+                      token=tok)
+
+    code, d = s.post("/api/add", {"name": "脏数据鳕鱼饼", "price": 13.95, "category": "其他"},
+                     token=tok)
+    assert_true(code in (200, 201), f"建脏数据应成功，得到 {code} {d}")
+    iid = d.get("id") or (d.get("item") or {}).get("id")
+    assert_true(iid, f"应返回新记录 id：{d}")
+    assert_eq(len(s.sql("SELECT item_id FROM food_items WHERE item_id=?", (iid,))), 0,
+              "「其他」品类本不该有 food_items 行")
+
+    code, d = call("update_item", {"id": iid, "category": "食物"})
+    assert_eq(d["result"]["isError"], False, f"改分类应成功：{d}")
+    assert_eq(s.sql("SELECT category FROM items WHERE id=?", (iid,))[0][0], "食物", "分类应已改为食物")
+    assert_eq(len(s.sql("SELECT item_id FROM food_items WHERE item_id=?", (iid,))), 1,
+              "仅改分类也应补建 food_items 行")
 
 
 # ---------------------------------------------------------------- 运行

@@ -541,6 +541,11 @@ def ext_update(conn, item_id, category, fields):
             v = json.dumps(v, ensure_ascii=False) if isinstance(v, (list, dict)) else v
         ev[c] = v
     if not ev:
+        # 只改分类、没提交任何扩展字段时，若目标扩展表还没有行也要补一行空行：
+        # 否则「其他 → 食物」这类纠正后，该记录在 food_items 里永远没有对应行，
+        # 规格/标准号/委托方等字段无处可写（曾经踩过）。
+        if not has_row:
+            conn.execute(f"INSERT INTO {ext} (item_id) VALUES (?)", [item_id])
         return
     if has_row:
         sets = ", ".join(f"{c} = ?" for c in ev)
@@ -583,12 +588,52 @@ def jsonify_fields(body):
     for f in ("nutrition", "flavors", "purchase_history", "images"):
         v = body.get(f)
         if f == "nutrition" and v not in (None, "", {}):
-            # 键名/单位归一化在这里统一做：MCP、网页、脚本三个入口都受益
-            body[f] = json.dumps(normalize_nutrition(v), ensure_ascii=False)
+            # 键名/单位归一化在这里统一做：MCP、网页、脚本三个入口都受益。
+            # strict=True：解析不出来就抛 ValueError（→ 4xx），绝不静默写 null，
+            # 否则会把库里已有的营养数据悄悄抹平，前端整块营养表随之消失。
+            #
+            # 多口味兜底（历史数据返工点）：一个商品多个口味时，常见违规写法是把
+            # 第二个口味的表塞进 nutrition 的嵌套键（如 "香辣味_每100克": {...}），
+            # 归一化只认标准键 → 嵌套表被静默丢弃，最后只剩主口味一组数值。
+            # 这里先把嵌套口味表拆出来迁到 flavors，再归一化剩余部分。
+            base, extra = extract_flavor_nutrition(v)
+            body[f] = json.dumps(normalize_nutrition(base, strict=True), ensure_ascii=False) \
+                if base else None
+            if not base:
+                body.pop(f, None)  # 顶层表为空（全是口味表）→ 不写 nutrition，避免抹成 null
+            if extra:
+                merged = merge_flavors(normalize_flavors(body.get("flavors")) or [], extra)
+                body["flavors"] = json.dumps(merged, ensure_ascii=False)
+                print(f"[warn] nutrition 内嵌多口味表已拆分到 flavors：{[e['flavor'] for e in extra]}",
+                      file=sys.stderr)
+            continue
+        if f == "flavors" and v not in (None, "", []):
+            # 多口味统一结构：[{flavor, spec, nutrition, ingredients, ...}]，
+            # 兼容旧的纯字符串数组（["提拉米苏×2"]）。
+            body[f] = json.dumps(normalize_flavors(v, strict=True), ensure_ascii=False)
             continue
         if isinstance(v, (dict, list)):
             body[f] = json.dumps(v, ensure_ascii=False)
     return body
+
+
+HEALTH_FIELDS = ("health_score", "health_level", "health_reason")
+
+
+def strip_health_override(body, user):
+    """评分只由服务端 compute_health 产出，调用方传入的 health_* 一律丢弃。
+
+    以前 /api/add、/api/update 只要带上 health_score 就直接写库，
+    MCP / 网页 / 脚本都能绕过评分规则手填一个数（实测误传 1 分即落库）。
+    现在默认强制丢弃并重算；管理员人工复核确需覆盖时，显式传
+    force_health=true 才放行。返回「是否放行人工覆盖」。
+    """
+    force = bool(body.get("force_health")) and bool((user or {}).get("is_admin"))
+    if not force:
+        for f in HEALTH_FIELDS:
+            body.pop(f, None)
+    body.pop("force_health", None)
+    return force
 
 
 NUTRI_ALIASES = {
@@ -597,13 +642,22 @@ NUTRI_ALIASES = {
     "能量": "energy_kj", "能量(kj)": "energy_kj", "能量(kcal)": "energy_kj",
     "protein": "protein_g", "protein_g": "protein_g", "蛋白质": "protein_g",
     "fat": "fat_g", "fat_g": "fat_g", "脂肪": "fat_g",
+    "trans_fat": "trans_fat_g", "trans_fat_g": "trans_fat_g", "反式脂肪": "trans_fat_g",
     "carbs": "carbs_g", "carb": "carbs_g", "carbohydrate": "carbs_g",
     "carbohydrates": "carbs_g", "carbs_g": "carbs_g", "碳水化合物": "carbs_g",
     "sugar": "sugar_g", "sugars": "sugar_g", "sugar_g": "sugar_g", "糖": "sugar_g",
+    "fiber": "fiber_g", "fiber_g": "fiber_g", "dietary_fiber": "fiber_g",
+    "dietary_fiber_g": "fiber_g", "膳食纤维": "fiber_g",
     "sodium": "sodium_mg", "sodium_mg": "sodium_mg", "钠": "sodium_mg",
+    "calcium": "calcium_mg", "calcium_mg": "calcium_mg", "钙": "calcium_mg",
 }
 NUTRI_KCAL_KEYS = {"energy_kcal", "kcal", "千卡", "能量(kcal)"}
-NUTRI_ORDER = ("energy_kj", "protein_g", "fat_g", "carbs_g", "sugar_g", "sodium_mg")
+NUTRI_ORDER = ("energy_kj", "protein_g", "fat_g", "trans_fat_g", "carbs_g",
+               "sugar_g", "fiber_g", "sodium_mg", "calcium_mg")
+# 走「食品」健康评分（营养 + 配料规则）的分类标准值。
+# 与 mcp_tools.CATEGORIES 保持一致，改动需同步。
+FOOD_CATEGORIES = {"食物", "餐饮"}
+
 _NUM_RE = re.compile(r"-?\d+(?:\.\d+)?")
 
 
@@ -622,17 +676,84 @@ def _nutri_num(v):
         return None
 
 
-def normalize_nutrition(raw):
+# 文本形式的营养成分表解析规则：标签 → (标准键, 单位换算)
+# 顺序敏感：先剔掉「饱和脂肪 / 反式脂肪 / 乳糖」这类长标签，
+# 否则「脂肪」「糖」的正则会先命中它们，把 15.3g 脂肪解析成 1.2g 饱和脂肪。
+_NUTRI_TEXT_RULES = [
+    ("trans_fat_g", r"反式脂肪(?:酸)?", 1.0),
+    ("protein_g", r"蛋白质", 1.0),
+    ("carbs_g", r"碳水化合物", 1.0),
+    ("sugar_g", r"(?<!乳)糖(?!醇)", 1.0),
+    ("fiber_g", r"膳食纤维", 1.0),
+    ("sodium_mg", r"钠", 1.0),
+    ("calcium_mg", r"钙", 1.0),
+    # 脂肪放最后，且不允许前面紧跟「饱和/反式」
+    ("fat_g", r"(?<![和反]饱和)(?<!反式)脂肪", 1.0),
+]
+_NUTRI_TEXT_UNIT_RE = re.compile(
+    r"(-?\d+(?:\.\d+)?)\s*(kj|千焦|kcal|千卡|大卡|mg|毫克|g|克)?", re.I)
+
+
+def parse_nutrition_text(raw):
+    """从「每100g：能量1777kJ、蛋白质4.5g、脂肪15.3g、钠798mg」这类自然语言里抽营养。
+
+    背景：MCP/OCR/人手录入经常给一段中文营养串而不是对象。以前这种串会被
+    静默丢成 None，再用 json.dumps(None) 写成 "null" 覆盖库里的真实值 ——
+    「录了营养，页面上营养表却是空的」正是这个原因。空字符串/无任何可识别
+    标签时返回 None，由调用方决定是报错还是跳过。
+    """
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    s = raw
+    out = {}
+    # 能量单独处理：kJ 直取，kcal 按 4.184 折算
+    m = re.search(r"(?:能量|热量)[^0-9\-]{0,8}(-?\d+(?:\.\d+)?)\s*(kj|千焦|kcal|千卡|大卡)?", s, re.I)
+    if m:
+        val = float(m.group(1))
+        unit = (m.group(2) or "").lower()
+        if unit in ("kcal", "千卡", "大卡"):
+            val = round(val * 4.184, 1)
+        out["energy_kj"] = val
+    for key, label, scale in _NUTRI_TEXT_RULES:
+        mm = re.search(label + r"[^0-9\-]{0,6}" + _NUTRI_TEXT_UNIT_RE.pattern, s)
+        if not mm:
+            continue
+        val = float(mm.group(1))
+        unit = (mm.group(2) or "").lower()
+        # 钠/钙按 mg 存储，文本写成「0.8g」要乘 1000；反过来 g 类写成 mg 要除
+        if key in ("sodium_mg", "calcium_mg") and unit in ("g", "克"):
+            val = val * 1000
+        elif key not in ("sodium_mg", "calcium_mg") and unit in ("mg", "毫克"):
+            val = val / 1000
+        out[key] = val
+    return out or None
+
+
+def normalize_nutrition(raw, strict=False):
     """营养键名/单位归一化（**历史返工重灾区**）。
 
     OCR、MCP、手工脚本习惯用 energy/protein/... 或中文键名，而前端
     nutriTable() 只认 NUTRI_ORDER 里的标准键，非标键会被静默丢弃 ——
     表现为「录了营养但页面不显示、健康分偏低」。这里在入口统一收口，
     服务端成为唯一规范源。
+
+    strict=True（API 写入入口）时，解析不出来直接抛 ValueError，
+    让调用方看到 4xx 报错，而不是把 nutrition 写成 "null" 抹掉已有数据。
     """
     d = parse_nutrition(raw)
     if not d:
-        return d
+        # 字符串形式的营养成分表：先尝试按标签抽，再退回 None
+        d = parse_nutrition_text(raw) if isinstance(raw, str) else None
+        if strict and raw not in (None, "", {}, []):
+            if not d:
+                raise ValueError(
+                    "nutrition 无法解析：请传对象 "
+                    "{\"energy_kj\":1777,\"protein_g\":4.5,\"fat_g\":15.3,\"carbs_g\":...}，"
+                    "或含「能量/蛋白质/脂肪/碳水/糖/钠」等标签与数值的文本；"
+                    f"当前收到：{str(raw)[:80]!r}")
+            print(f"[warn] nutrition 文本已自动解析：{str(raw)[:60]}...", file=sys.stderr)
+        if not d:
+            return d
     out = {}
     for k, v in d.items():
         key = NUTRI_ALIASES.get(str(k).strip().lower()) or NUTRI_ALIASES.get(str(k).strip())
@@ -647,6 +768,163 @@ def normalize_nutrition(raw):
     # 保序输出，便于 data.js 与菜单元数据阅读
     return {k: out[k] for k in NUTRI_ORDER + tuple(sorted(set(out) - set(NUTRI_ORDER)))
             if k in out}
+
+
+# ---------------- 多口味商品（一个商品多个口味，各自独立配料表 / 营养表） ----------------
+# 规范结构：flavors = [
+#   {"flavor": "香辣味", "spec": "80g",
+#    "nutrition": {"energy_kj": 2514, ...}, "ingredients": "猪肉、辣椒、...", ...}, ...]
+# 历史写法兼容：纯字符串数组 ["提拉米苏×2", "巴斯克×2"]（只当口味清单，无独立数据）。
+FLAVOR_NAME_KEYS = ("flavor", "flavor_name", "口味", "名称", "name")
+FLAVOR_ORDER = ("flavor", "spec", "nutrition", "ingredients", "nutrition_analysis",
+                "additives", "additive_count", "eating_method", "note")
+# 「香辣味_每100克」「烧烤味（每100g）」「原味/per 100g」这类嵌套口味表键名
+_FLAVOR_NUT_RE = re.compile(
+    r"^(.+?)\s*[_\-—/（(]*\s*(?:每\s*100\s*(?:g|克)|per\s*100\s*g|100\s*g)\s*[)）]*$", re.I)
+_FLAVOR_MARK_KEYS = ("_flavor", "_口味", "flavor", "口味", "flavor_name")
+
+
+def parse_flavors(raw):
+    """flavors 字段可能是 list（JSON body）/ JSON 字符串（DB）/ 单个 dict，统一成 list。"""
+    if raw in (None, "", {}, []):
+        return []
+    if isinstance(raw, str):
+        s = raw.strip()
+        if not s:
+            return []
+        try:
+            v = json.loads(s)
+        except (json.JSONDecodeError, TypeError):
+            return [{"flavor": s}]  # 裸字符串当单个口味名
+        return parse_flavors(v)
+    if isinstance(raw, dict):
+        return [raw]
+    if isinstance(raw, list):
+        return raw
+    return []
+
+
+def normalize_flavors(raw, strict=False):
+    """多口味规范化：口味名必填、口味内 nutrition 走同一套标准键归一化、同名合并。
+
+    这是「两个配料表两个营养成分必须分开记」的服务端收口点：
+    以前 flavors 只是自由格式字符串数组，服务端既不校验也不拆分，
+    多口味商品于是被压进顶层 nutrition 的嵌套键里，归一化时整块丢失。
+    """
+    queue = parse_flavors(raw)
+    if not queue:
+        return queue
+    out, idx_by_name = [], {}
+    i = -1
+    while i + 1 < len(queue):  # 用索引遍历：口味内再嵌口味表时 queue 会追加，需要一并处理
+        i += 1
+        el = queue[i]
+        if isinstance(el, str):
+            name = el.strip()
+            if not name:
+                continue
+            ent = {"flavor": name}
+        elif isinstance(el, dict):
+            name = ""
+            for k in FLAVOR_NAME_KEYS:
+                if el.get(k) not in (None, ""):
+                    name = str(el[k]).strip()
+                    break
+            if not name:
+                if strict:
+                    raise ValueError(
+                        f"flavors[{i}] 缺少口味名：请用 {{'flavor':'香辣味','nutrition':{{...}},"
+                        f"'ingredients':'...'}}；当前收到：{str(el)[:80]}")
+                continue
+            ent = {"flavor": name}
+            spec = el.get("spec") or el.get("规格") or el.get("net_content")
+            if spec not in (None, ""):
+                ent["spec"] = str(spec).strip()
+            nut = el.get("nutrition")
+            base, extra = extract_flavor_nutrition(nut)  # 口味内再嵌口味表 → 提升为同级
+            queue.extend(extra)  # 追加到队列尾部，由外层 while 继续处理
+            if base:
+                ent["nutrition"] = normalize_nutrition(base, strict=strict)
+            ing = el.get("ingredients")
+            if ing not in (None, ""):
+                ent["ingredients"] = str(ing).strip()
+            for k in FLAVOR_ORDER:
+                if k in ent or k in ("flavor", "spec", "nutrition", "ingredients"):
+                    continue
+                if el.get(k) not in (None, "", []):
+                    ent[k] = el[k]
+            # 未知键透传（保持扩展性），但不允许口味内再挂 flavors 嵌套层级
+            for k, v in el.items():
+                if k in ent or k in FLAVOR_NAME_KEYS or k == "flavors":
+                    continue
+                if v not in (None, "", []):
+                    ent[k] = v
+        else:
+            continue
+        if name in idx_by_name:  # 同名口味合并（后者只补空字段）
+            tgt = out[idx_by_name[name]]
+            for k, v in ent.items():
+                if tgt.get(k) in (None, "", {}):
+                    tgt[k] = v
+            continue
+        idx_by_name[name] = len(out)
+        ordered = {k: ent[k] for k in FLAVOR_ORDER if k in ent}
+        for k, v in ent.items():
+            if k not in ordered:
+                ordered[k] = v
+        out.append(ordered)
+    return out
+
+
+def extract_flavor_nutrition(nut):
+    """从 nutrition 里识别「多口味嵌套表」，返回 (顶层表, [{flavor, nutrition}, ...])。
+
+    典型违规数据：{"benchmark":"每100克","energy_kj":2514,...,"_flavor":"烧烤味",
+                   "香辣味_每100克":{"energy_kj":2480,...}}
+    顶层表自带 "_flavor" 标记时，也把它当作一个口味条目，保证两个口味都不丢。
+    """
+    if not isinstance(nut, dict) or not nut:
+        return nut, []
+    base, extra, mark = {}, [], None
+    for k, v in nut.items():
+        ks = str(k).strip()
+        if ks in _FLAVOR_MARK_KEYS and not isinstance(v, (dict, list)):
+            if ks in ("_flavor", "_口味", "flavor_name") or ks in ("flavor", "口味"):
+                mark = str(v).strip() or mark
+            continue
+        if isinstance(v, dict) and v:
+            m = _FLAVOR_NUT_RE.match(ks)
+            if m:
+                extra.append({"flavor": m.group(1).strip(), "nutrition": v})
+                continue
+        base[k] = v
+    if mark and base and any(_nutri_num(x) is not None for x in base.values()):
+        # 顶层表其实是「标记口味」自己的表 → 也拆成独立口味，避免主口味数据丢失
+        extra.insert(0, {"flavor": mark, "nutrition": base})
+        base = {}
+    return base, extra
+
+
+def merge_flavors(existing, incoming):
+    """把（来自 nutrition 拆分的）口味条目并入已有 flavors，同名不覆盖已有数据。"""
+    out = list(existing or [])
+    by_name = {str(f.get("flavor")): f for f in out if isinstance(f, dict)}
+    for inc in incoming or []:
+        name = str(inc.get("flavor") or "").strip()
+        if not name:
+            continue
+        tgt = by_name.get(name)
+        if tgt is None:
+            ent = {"flavor": name}
+            if inc.get("nutrition"):
+                ent["nutrition"] = inc["nutrition"]
+            out.append(ent)
+            by_name[name] = ent
+            continue
+        for k, v in inc.items():
+            if tgt.get(k) in (None, "", {}):
+                tgt[k] = v
+    return out
 
 
 def refresh_site():
@@ -665,16 +943,47 @@ def compute_health(fields):
 
     服务端是健康评分的**唯一权威来源**：新增（/api/add，含 OCR 上传）与
     更新（/api/update 改了营养/配料）都走这里，前端只负责展示，不再另算一套。
+
+    多口味商品（flavors 各带独立营养表/配料表）：逐口味分别计分，商品分取
+    **最低分那个口味**（一包多口味，风险最差的口味才代表它），reason 里注明口味。
     """
     nut = parse_nutrition(fields.get("nutrition"))
     ing = fields.get("ingredients")
+    cat = (fields.get("category") or "").strip()
+    # 分类标准值是「食物」：早先这里只认「食品」「零食」，而归一化会把它们改写
+    # 成「食物」，结果所有食品都掉进化妆品评分分支，输出「含香精，敏感头皮
+    # 可能刺激」这种荒唐结论。这里按标准值判定，同时兼容未归一的历史数据。
+    is_food = cat in FOOD_CATEGORIES or cat in ("食品", "零食", "吃的")
+
+    def score_one(n, i):
+        if is_food:
+            return health_score.score_food(n, i)
+        return health_score.score_cosmetic(i)
+
+    flavs = [f for f in parse_flavors(fields.get("flavors"))
+             if isinstance(f, dict) and (f.get("nutrition") or (f.get("ingredients") or "").strip())]
+    if flavs:
+        scored = []
+        for f in flavs:
+            hs = score_one(normalize_nutrition(f.get("nutrition")) if f.get("nutrition") else None,
+                           f.get("ingredients"))
+            if hs:
+                scored.append((str(f.get("flavor") or "").strip(), hs))
+        if scored:
+            worst_name, worst = min(scored, key=lambda x: x[1]["score"])
+            agg = dict(worst)
+            detail = [{"flavor": n, "score": h["score"], "level": h["level"]} for n, h in scored]
+            agg["flavors"] = detail
+            if len(scored) > 1:
+                agg["summary"] = "多口味按最低分「%s」计（%d 个口味分别评分）：%s" % (
+                    worst_name or "未命名", len(scored), worst["summary"])
+            else:
+                agg["summary"] = "%s：%s" % (worst_name or "口味", worst["summary"])
+            return agg
+
     if not nut and not (ing and str(ing).strip()):
         return None
-    cat = (fields.get("category") or "").strip()
-    if cat == "食品" or cat == "零食":
-        return health_score.score_food(nut, ing)
-    # 非食品（日化/美妆等）有配料表时按成分规则评分，识别高风险成分并给出提示
-    return health_score.score_cosmetic(ing)
+    return score_one(nut, ing)
 
 
 def apply_health(fields, hs):
@@ -1166,6 +1475,8 @@ class Handler(BaseHTTPRequestHandler):
             self._handle_images_upload()
         elif path == "/api/images/delete":
             self._handle_image_delete()
+        elif path == "/api/images/rotate":
+            self._handle_image_rotate()
         elif path == "/api/settings":
             self._handle_settings_post()
         elif path == "/api/password":
@@ -1252,7 +1563,11 @@ class Handler(BaseHTTPRequestHandler):
         body = self._read_json()
         if not body:
             return self._send(400, {"ok": False, "error": "请求体为空"})
-        jsonify_fields(body)
+        try:
+            jsonify_fields(body)
+        except ValueError as e:
+            return self._send(400, {"ok": False, "error": str(e)})
+        force_health = strip_health_override(body, user)
         conn = connect()
         try:
             reuse_id = body.get("item_id")
@@ -1308,9 +1623,9 @@ class Handler(BaseHTTPRequestHandler):
             img_json = images_to_json(body.get("images"))
             if img_json is not None:
                 body["images"] = img_json
-            # 健康评分：服务端统一算，前端/MCP 不用自己算
-            # （显式传了 health_score 的以调用方为准，比如人工复核过的分）
-            if body.get("health_score") is None and body.get("health_level") is None:
+            # 健康评分：服务端统一算，前端/MCP 不用自己算。
+            # 调用方传入的 health_* 已在 strip_health_override 里丢弃，此处必定重算。
+            if not force_health:
                 apply_health(body, compute_health(body))
             sql, vals = build_add_sql(user["id"], body)
             cur = conn.execute(sql, vals)
@@ -1334,7 +1649,12 @@ class Handler(BaseHTTPRequestHandler):
         body = self._read_json()
         if not body or not body.get("id"):
             return self._send(400, {"ok": False, "error": "缺少 id"})
-        jsonify_fields(body)
+        try:
+            jsonify_fields(body)
+        except ValueError as e:
+            return self._send(400, {"ok": False, "error": str(e)})
+        force_health = strip_health_override(body, user)
+        recalc = bool(body.pop("recalc", False))
         item_id = int(body["id"])
         conn = connect()
         try:
@@ -1343,9 +1663,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(403, {"ok": False, "error": "记录不存在或无权限"})
             # 改了营养或配料 → 服务端重算健康评分，保持「后端唯一权威」。
             # 没填的那一项取库里的旧值，避免只改配料时把营养判空。
-            # 显式传 health_score / health_level 时以调用方为准（人工复核过的分）。
-            if body.get("health_score") is None and body.get("health_level") is None \
-                    and ("nutrition" in body or "ingredients" in body):
+            # recalc=true 可在数据不变时强制重算；调用方传入的 health_* 已被
+            # strip_health_override 丢弃，非 force_health 场景无法手填评分。
+            if not force_health and (recalc or "nutrition" in body or "ingredients" in body):
                 merged = {k: row[k] for k in row.keys()}
                 ext = shop.CAT_TO_EXT.get(body.get("category") or row.get("category") or "其他")
                 if ext:
@@ -1739,6 +2059,52 @@ class Handler(BaseHTTPRequestHandler):
                 conn.close()
         removed = delete_image_files([path])
         self._send(200, {"ok": True, "removed": removed, "images": remaining})
+
+    # ---- 旋转单张图片（照片方向反了，手工纠正） ----
+    @require_user
+    def _handle_image_rotate(self, user):
+        """原地旋转 images/ 下的一张图片，相对路径不变，记录无需改动。
+
+        为什么必须写盘：详情大图、公开广场、OCR 读的都是磁盘原文件，
+        只在编辑弹窗里用 CSS 转个角度，保存后看到的还是歪的。
+        sips -r 正数顺时针、负数逆时针；它按像素重写，不残留 EXIF
+        orientation，浏览器不会二次旋转。
+        """
+        body = self._read_json() or {}
+        path = str(body.get("path") or "").strip()
+        target = _abs_image(path)
+        if target is None:
+            return self._send(400, {"ok": False, "error": "路径不合法"})
+        if not target.is_file():
+            return self._send(404, {"ok": False, "error": "图片不存在"})
+        try:
+            degrees = int(body.get("degrees", 90))
+        except (TypeError, ValueError):
+            return self._send(400, {"ok": False, "error": "degrees 不合法"})
+        if degrees % 90 != 0:
+            return self._send(400, {"ok": False, "error": "只支持 90 度的整数倍"})
+        degrees %= 360
+        if not degrees:
+            return self._send(200, {"ok": True, "path": path, "degrees": 0})
+        # 先转到同目录临时文件再原子替换：中途失败不会留下半张图
+        tmp = target.with_name(f".{target.stem}.rot{secrets.token_hex(4)}{target.suffix}")
+        try:
+            r = subprocess.run(["sips", "-r", str(degrees), str(target), "--out", str(tmp)],
+                               capture_output=True, timeout=30)
+            if r.returncode != 0 or not tmp.is_file() or tmp.stat().st_size == 0:
+                err = (r.stderr or b"").decode("utf-8", "replace").strip()
+                return self._send(500, {"ok": False,
+                                        "error": "旋转失败：" + (err or "该格式不支持旋转")})
+            os.replace(tmp, target)
+        except subprocess.TimeoutExpired:
+            return self._send(500, {"ok": False, "error": "旋转超时"})
+        finally:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+        self._send(200, {"ok": True, "path": path, "degrees": degrees,
+                         "size": target.stat().st_size})
 
     # ---- 设置（仅保留非模型配置项） ----
     def _handle_settings_post(self):

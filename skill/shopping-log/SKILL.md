@@ -7,11 +7,12 @@ description: 记录老板的购物信息到本地购物知识库。触发场景�
 
 **一条链路**：图片/文字 → `shoppinglog` MCP 落库（服务端自动算健康分、自动重建站点）→ 本地 Markdown 留档 → 腾讯文档覆盖同步 → 回复摘要。
 
-## 0. 三条铁律
+## 0. 四条铁律
 
 1. **只经 MCP 写数据**：`upload_images` → `add_item`（复购用 `item_id`）→ 需改字段用 `update_item`。**禁止**调用 `shop.py`、**禁止**执行 SQL、**禁止**手改 `site/data.js`、**禁止**手跑 `sync_site.py`（服务端写入后已自动重建）。
 2. **健康分与上线由服务端负责**：`add_item` / `update_item` 返回里 `health_score` 有值即成功；`site_synced: true` 表示展示站点已同步。
 3. **任一字段填错就 `update_item` 改，不要重建记录**：重复 `add_item` 会产生重复档案。
+4. **`category` 必填，且必须用第 3 节的枚举值（食品类写 `食物`，写成「食品/零食」会被自动归一为「食物」）**：漏填 → 前端用 `category||"其他"` 兜底成「其他」，`CAT_TO_EXT` 路由失配 → 营养/配料/规格/型号等**扩展字段整列丢失**，事后只能人工补。MCP 已硬校验空值（直接报错），但落库后仍必须 `get_item` 回读确认。
 
 ## 1. 固定位置（不可更改）
 
@@ -23,20 +24,20 @@ description: 记录老板的购物信息到本地购物知识库。触发场景�
 
 ## 2. 录入流程
 
-1. **解析**：从消息与附件提取字段。食品类必须按第 6 节「图片全量提取红线」逐张读图，再按第 3 节补品类字段，价格按第 7 节处理。编号 = `YYYYMMDD-序号`，序号 = 当天已有条目数 +1。
+1. **解析**：先从消息与附件提取字段，**第一步就把 `category` 定下来**（按第 3 节枚举，食品/零食类统一写 `食物`；拿不准时问用户，**禁止留空**、禁止自造枚举外的值）。食品类必须按第 6 节「图片全量提取红线」逐张读图，再按第 3 节补品类字段，价格按第 7 节处理。编号 = `YYYYMMDD-序号`，序号 = 当天已有条目数 +1。
 2. **图片**：`sips` 压缩（最长边 ≤1280px、JPEG 质量 ≤80、单张 ≤300KB，HEIC 先转 JPEG），剔除①配料表特写②详情介绍图③订单截图三类，其余全部上传：
    `upload_images(paths=[...], purchase_date="YYYY-MM-DD", name="商品名")` → 拿返回的 `images` 路径数组。
-3. **落库**：`add_item(...)` 一次写全（字段见第 3 节，`images` 传上一步返回值）。复购同一商品：`add_item(item_id=<已有id>, price=<本次价格>, purchase_date=...)`，商品档案不重复建。
-4. **校验返回**：`ok: true` + `id` + `health_score` + `site_synced: true`。异常按第 10 节排查。
+3. **落库**：`add_item(...)` 一次写全（字段见第 3 节，`category` 必带，`images` 传上一步返回值）。复购同一商品：`add_item(item_id=<已有id>, price=<本次价格>, purchase_date=...)`，商品档案不重复建。
+4. **校验返回**：`ok: true` + `id` + `health_score` + `site_synced: true`；再 `get_item(id)` 回读，确认 `category` 是预期枚举值（不是空串/「其他」）、扩展字段（营养/配料/规格等）已落库。异常按第 10 节排查。
 5. **本地留档**：写 `entries/YYYY-MM-DD-<编号>-<商品名>.md`（模板见第 5 节），并把条目追加进 `index.md`（条目数/总花费/品类分布）。
 6. **腾讯文档**：按第 8 节覆盖式同步该商品。
 7. **回复**：给出编号、商品、价格、健康分、文件路径；食品给营养分析摘要。
 
 ## 3. add_item 字段速查
 
-通用：`name`(必填) `price`(必填，实际商品价格) `purchase_date` `category`(食品/零食/药品保健/美妆护肤/衣物/鞋/包配/运动户外/母婴/数码家电/其他) `subcategory` `brand` `quantity` `channel` `place` `rating`(0.5 步进) `review` `tags`(数组) `repurchase`(yes/no/maybe) `original_price` `paid_price` `gift_card_value` `jd_bean_value` `product_group` `flavor_name` `images` `visibility`(private/public) `share_note`
+通用：`name`(必填) `price`(必填，实际商品价格) `purchase_date` `category`(**必填**，枚举：食物/餐饮/衣服/鞋/包配/美妆护肤/数码家电/家居日用/母婴/运动户外/图书文具/药品保健/宠物/其他；**食品类统一用 `食物`**，写成「食品/零食」服务端会自动归一为 `食物`；空值或枚举外的值会被 MCP 直接拒绝) `subcategory` `brand` `quantity` `channel` `place` `rating`(0.5 步进) `review` `tags`(数组) `repurchase`(yes/no/maybe) `original_price` `paid_price` `gift_card_value` `jd_bean_value` `product_group` `flavor_name` `images` `visibility`(private/public) `share_note`
 
-食品扩展：`ingredients` `nutrition`(见第 4 节键名) `nutrition_analysis` `flavors`(数组，如 `["提拉米苏×2","巴斯克×2"]`) `eating_method`(包装原文逐字转录) `shelf_life` `produced_date` `expiry_date` `storage_condition` `origin` `manufacturer` `manufacturer_address` `manufacturer_phone` `entrusting_party` `entrusting_address` `standard_no` `license` `allergens` `tips` `service_hotline` `specs` `image_desc`
+食品扩展：`ingredients` `nutrition`(见第 4 节键名) `nutrition_analysis` `flavors`(多口味必填，**对象数组** `[{flavor, spec, nutrition, ingredients}]`，每个口味各带独立配料表+营养表 → 详见 4.1) `eating_method`(包装原文逐字转录) `shelf_life` `produced_date` `expiry_date` `storage_condition` `origin` `manufacturer` `manufacturer_address` `manufacturer_phone` `entrusting_party` `entrusting_address` `standard_no` `license` `allergens` `tips` `service_hotline` `specs` `image_desc`
 
 其他品类：药品保健 `indications/dosage/contraindications/adverse_reactions/cautions/approval_no`；衣物 `size/color/material/care/style/season`；数码 `model/specs/warranty/serial`；美妆 `ingredients/standard_no`。
 
@@ -52,8 +53,27 @@ description: 记录老板的购物信息到本地购物知识库。触发场景�
 | `sodium_mg` | 钠 | mg |
 
 - 一律每 100g 数值，**纯数字不带单位**。
+- **`nutrition` 必须是对象**：禁止传字符串（如"每100g：能量1777kJ、蛋白质4.5g…"整段中文串）。传字符串服务端解析失败会直接 400 报错，旧版则静默存 null 致页面整块空白。
 - 服务端已自动归一化（`energy/protein/中文键/千卡/带单位字符串` 都会被纠正，千卡自动 ×4.184），但仍请直接写标准键，省去一次排错。
 - 前端只渲染上表键名，写别的键 = 页面营养表空白。
+
+### 4.1 多口味商品 = 必须拆开记（铁律）
+
+**判据**：包装上出现 **N 组配料表 / N 份营养成分表**（双拼、多口味装、口味分栏标注），或同一商品名内含"×2 口味""双拼""组合装(不同口味)"，即视为 **N 个口味的多口味商品**，必须一个口味一条独立数据。
+
+强制做法：
+
+1. 顶层 `nutrition` / `ingredients` **只放一个基准口味**（通常第一个），其余全部进 `flavors` 数组；**每个口味都必须带自己的 `nutrition` 与 `ingredients`**，两个表都齐全的口味才算录完。
+2. `flavors` 结构（对象数组，禁止只写字符串）：
+   ```json
+   [{"flavor": "香辣味", "spec": "80g", "nutrition": {标准键对象}, "ingredients": "配料表原文"},
+    {"flavor": "烧烤味", "spec": "80g", "nutrition": {标准键对象}, "ingredients": "配料表原文"}]
+   ```
+3. **严禁**把多个口味压进同一个 `nutrition`：不得出现 `香辣味_每100克`、`flavor2`、`烧烤味_蛋白质` 这类自造嵌套键（服务端会尝试拆到 `flavors` 并告警，但数值语义可能丢失）。也不得只记"主口味"而丢掉其它口味。
+4. 每个口味的营养表各自做能量反算自洽校验（4×蛋白+9×脂肪+4×碳水≈kcal×4.184），不可用 A 口味的数值套给 B 口味。
+5. 健康分由服务端按口味逐一计算，商品分取**最低分口味**，`health_reason` 注明哪个口味最低；不要自己算分传参（非管理员传的 `health_score` 会被直接丢弃重算）。
+6. 单口味商品：可只填 `flavor_name` 或不填，**不要**为凑格式造 `flavors`。
+7. 录入后 `get_item(id)` 回读，确认 `flavors` 长度 = 口味数且每项都有 `nutrition` + `ingredients`；缺项视为录入未完成。
 
 ## 5. 本地 Markdown 模板（紧凑版）
 
@@ -100,7 +120,7 @@ images: [<MCP 返回的图片路径>]
 
 1. **生产日期 / 到期日是两个独立字段**，图片可读必须各自落地；写"见背面喷码"时**必须翻到对应面放大复核**（PIL 2.5x + 对比增强）；到期日可由生产日期+保质期推算，注明"推算"。
 2. **食用/烹饪方法必须逐字转录原文**（标点、步骤、时长、火候、水量全保留），禁止总结缩写。字段名统一 `eating_method`。
-3. **口味**：多口味/多拼/礼盒逐一记录名称+数量；单一口味或未标注则留空，禁止臆造。
+3. **口味**：多口味/多拼/礼盒逐一记录名称+数量；**只要有 2 份以上营养表/配料表，就按 4.1 拆成 `flavors` 多条（每条独立 nutrition + ingredients）**，禁止合并成一条；单一口味或未标注则留空，禁止臆造。
 4. **模糊或缺图**：如实说明并请用户补拍，不猜。
 5. 其余必提：产品类型、净含量、产品标准号、SC 许可证、保质期、贮存条件、产地、生产商（名称/地址/电话）、委托方、服务热线、配料表、营养成分表、致敏物质、温馨提示。
 
@@ -134,7 +154,8 @@ images: [<MCP 返回的图片路径>]
 |---|---|---|
 | MCP 401 / 鉴权失败 | token 轮换 | 查库 `SELECT token FROM users` 取当前值覆盖 MCP 配置，勿重装 |
 | `update_item` 返回 ok 但字段没变 | 旧版扩展字段更新缺陷（已修） | 重跑 `update_item`；仍不生效再 `get_item` 核对 |
-| 页面营养表空白 | 键名非标准（已自动归一化兜底） | 用 `update_item` 重传标准键 |
+| 记录显示「其他」/营养配料规格空白 | 录入时 `category` 为空或不在枚举（CAT_TO_EXT 路由失配，扩展表没建行） | `update_item(id=..., category="食物")` 改对分类后服务端会重算健康分并自动补建扩展表行（0.6.21 起，仅改分类也会补行），随后用 `update_item` 补真实字段；MCP 现已拒绝空分类 |
+| 页面营养表空白 | 键名非标准 / nutrition 曾传成字符串被存 null | 用 `update_item` 以**标准键对象**重传，`get_item` 回读确认 |
 | 页面数据没更新 | 站点数据未重建（已自动） | 调 `sync_site` 手动补救 |
 | 健康分 null | 无营养也无配料 | 补 `nutrition` 或 `ingredients` 后 `update_item` 自动重算 |
 

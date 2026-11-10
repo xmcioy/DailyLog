@@ -137,6 +137,40 @@
       "<tbody>" + body + "</tbody></table>";
   }
 
+  /** 多口味商品：每个口味各渲染一张营养表 + 自己的配料表。
+   *  无 flavors 独立营养表时退回单张 nutriTable(it.nutrition)。 */
+  function flavorTables(it) {
+    var flavors = (it && Array.isArray(it.flavors)) ? it.flavors : [];
+    var withN = flavors.filter(function (f) {
+      return f && typeof f === "object" && f.nutrition && typeof f.nutrition === "object"
+        && Object.keys(f.nutrition).length;
+    });
+    if (!withN.length) return nutriTable(it && it.nutrition);
+    return withN.map(function (f) {
+      var title = (f.flavor || "口味") + (f.spec ? " · " + f.spec : "");
+      return '<div class="flavor-blk"><div class="flavor-name">' + esc(title) + "</div>" +
+        nutriTable(f.nutrition) +
+        (f.ingredients ? '<div class="ing"><b>配料</b>：' + esc(f.ingredients) + "</div>" : "") +
+        (f.nutrition_analysis ? '<div class="note">' + esc(f.nutrition_analysis) + "</div>" : "") +
+        "</div>";
+    }).join("");
+  }
+
+  /** 多口味：所有口味配料表（用于汇总展示，含没有营养表的口味） */
+  function flavorIngredients(it) {
+    var flavors = (it && Array.isArray(it.flavors)) ? it.flavors : [];
+    var withIng = flavors.filter(function (f) { return f && f.ingredients; });
+    if (!withIng.length) return "";
+    return withIng.map(function (f) {
+      return '<div class="ing"><b>配料</b>（' + esc(f.flavor || "口味") + "）：" + esc(f.ingredients) + "</div>";
+    }).join("");
+  }
+
+  /** 商品是否是多口味（有 ≥2 个口味条目） */
+  function isMultiFlavor(it) {
+    return !!(it && Array.isArray(it.flavors) && it.flavors.length > 1);
+  }
+
   /** 营养摘要条：低脂/低糖/高碳水/高蛋白一眼可见 */
   function nutriSummary(n) {
     if (!n || Object.keys(n).length === 0) return "";
@@ -155,6 +189,7 @@
     healthScore: healthScore, healthGrade: healthGrade, healthColor: healthColor,
     GRADE_LABEL: GRADE_LABEL,
     nutriTable: nutriTable, nutriSummary: nutriSummary,
+    flavorTables: flavorTables, flavorIngredients: flavorIngredients, isMultiFlavor: isMultiFlavor,
     NUTRI_LABEL: NUTRI_LABEL, NUTRI_UNIT: NUTRI_UNIT, NRV: NRV, NUTRI_ORDER: NUTRI_ORDER
   };
   global.SL = api;

@@ -26,6 +26,33 @@ import version as version_info  # 版本号唯一来源：仓库根 VERSION 文�
 PROTOCOL_VERSION = "2024-11-05"
 SERVER_NAME = "shoppinglog"
 
+# 分类枚举：与前端 site/index.html 的 CATEGORIES 下拉、shop.DEFAULT_CATEGORIES 严格一致。
+# 为什么 category 必填：留空/未命中时前端用 `category||"其他"` 兜底渲染，
+# 且 shop.CAT_TO_EXT 路由失配 → 扩展字段（营养/配料/规格/型号等）无处落库。
+CATEGORIES = ("食物", "衣服", "鞋", "包配", "美妆护肤", "数码家电", "家居日用", "母婴",
+              "运动户外", "图书文具", "药品保健", "餐饮", "宠物", "其他")
+# 常见误写 → 标准值。模型很容易把食品类写成「食品」，前端枚举里没有这个值，
+# 直接拒绝会让录入反复失败，所以做一次静默归一（shop.CAT_TO_EXT 也认「食品」）。
+CAT_ALIASES = {"食品": "食物", "零食": "食物", "吃的": "食物"}
+
+
+def _norm_category(item):
+    """校验并归一化 category；空值、非法值都直接报错（不写库），
+    常见误写（食品/零食）归一为标准值（食物）。"""
+    raw = str(item.get("category") or "").strip()
+    if not raw:
+        raise RuntimeError(
+            "缺少 category（分类必填，不能留空）：可选 " + "/".join(CATEGORIES) +
+            "。留空会落入「其他」分区，并导致营养/配料/规格等扩展字段无法落库")
+    cat = CAT_ALIASES.get(raw, raw)
+    if cat not in CATEGORIES:
+        raise RuntimeError(
+            f"category={raw!r} 不是合法分类：可选 " + "/".join(CATEGORIES) +
+            "。非法值同样会落入「其他」分区并丢失扩展字段")
+    item["category"] = cat
+    return cat
+
+
 def _clean(d):
     """去掉 None 值，避免把「没提供」当成「清空」。"""
     return {k: v for k, v in (d or {}).items() if v is not None}
@@ -139,6 +166,11 @@ def t_add_item(api, args):
                 "reused": True, "ok": True}
     if not item.get("name"):
         raise RuntimeError("缺少 name")
+    cat = _norm_category(item)
+    if cat not in CATEGORIES:
+        raise RuntimeError(
+            f"category「{cat}」不在枚举内（枚举与前端下拉一致）：" + "/".join(CATEGORIES) +
+            "。写错分类会导致扩展表路由失配，扩展字段丢失")
     if item.get("price") is None or item.get("price") == "":
         raise RuntimeError("缺少 price（实际商品价格）")
     # tags 允许数组或逗号串，服务端存逗号分隔文本
@@ -306,13 +338,17 @@ TOOLS = [
         "name": "add_item",
         "description": (
             "新增一条购物记录。两种用法："
-            "① 新建商品：name 与 price 必填；"
+            "① 新建商品：name、price、category 必填（category 是分类枚举，空值会被拒绝）；"
             "② 复购已有商品：传 item_id（可从 list_items 拿到）+ 本次 price/purchase_date，"
             "只新增一条购买记录，商品档案不重复建。"
-            "其余字段可选：purchase_date/category/brand/channel/place/quantity/rating/review/tags/"
+            "其余字段可选：purchase_date/brand/channel/place/quantity/rating/review/tags/"
             "repurchase/visibility/share_note/images(先调 upload_images 拿路径)/"
-            "ingredients/nutrition/expiry_date/shelf_life/produced_date/manufacturer/"
+            "ingredients/nutrition(必须是对象，标准键 energy_kj/protein_g/fat_g/trans_fat_g/carbs_g/sugar_g/fiber_g/sodium_mg/calcium_mg；禁止塞整段中文营养成分表，会报 400)/expiry_date/shelf_life/produced_date/manufacturer/"
             "license/origin/storage_condition/allergens/flavors 等。"
+            "【多口味铁律】一个商品多个口味（包装上有 2 组配料表 / 2 份营养表）时，"
+            "必须用 flavors 数组分开记：每个口味一个对象，各自带 nutrition 与 ingredients，"
+            "禁止合并成一条 nutrition（也不得用「香辣味_每100克」这类嵌套键凑数，"
+            "服务端会拆分并告警）。健康分按各口味分别算、取最低分。"
             "无法归类的额外字段放进 item 对象即可透传。"
         ),
         "inputSchema": {
@@ -322,7 +358,8 @@ TOOLS = [
                 "name": {"type": "string"},
                 "price": {"type": "number", "description": "实际商品价格（单件/单份价）"},
                 "purchase_date": {"type": "string", "description": "YYYY-MM-DD"},
-                "category": {"type": "string"},
+                "category": {"type": "string", "enum": list(CATEGORIES),
+                             "description": "必填（新建商品时）。分类枚举，与网页下拉一致；「食品」「零食」会被自动归为「食物」。空值/非法值直接报错（留空会落入「其他」且营养/配料/规格等扩展字段无法落库）"},
                 "brand": {"type": "string"},
                 "channel": {"type": "string"},
                 "place": {"type": "string"},
@@ -335,6 +372,38 @@ TOOLS = [
                 "share_note": {"type": "string"},
                 "images": {"type": "array", "items": {"type": "string"},
                            "description": "upload_images 返回的 images 路径"},
+                "flavors": {
+                    "type": "array",
+                    "description": (
+                        "多口味商品**必须**用它分开记录：一个商品有 N 个口味、"
+                        "包装上出现 N 组配料表/N 份营养成分表时，每个口味一个对象，"
+                        "各自带自己的 nutrition 与 ingredients；"
+                        "禁止把多个口味压进同一条 nutrition（含嵌套键如 \"香辣味_每100克\"，"
+                        "旧写法会被服务端自动拆分并告警）。"
+                        "单口味商品可只写口味名或省略。"
+                    ),
+                    "items": {
+                        "anyOf": [
+                            {"type": "string", "description": "口味名（无独立数据时）"},
+                            {
+                                "type": "object",
+                                "properties": {
+                                    "flavor": {"type": "string", "description": "口味名，必填，如「香辣味」"},
+                                    "spec": {"type": "string", "description": "该口味规格，如「80g」"},
+                                    "nutrition": {"type": "object", "additionalProperties": True,
+                                                  "description": "该口味每100g 营养表，标准键同 nutrition"},
+                                    "ingredients": {"type": "string", "description": "该口味配料表（逐字转录）"},
+                                    "nutrition_analysis": {"type": "string"},
+                                    "additives": {"type": "array", "items": {"type": "string"}},
+                                    "additive_count": {"type": "integer"},
+                                    "note": {"type": "string"},
+                                },
+                                "required": ["flavor"],
+                                "additionalProperties": True,
+                            },
+                        ]
+                    },
+                },
                 "item": {"type": "object", "description": "其它任意字段，透传给服务端",
                          "additionalProperties": True},
             },
@@ -344,7 +413,13 @@ TOOLS = [
     },
     {
         "name": "update_item",
-        "description": "修改已有记录（只改传入的字段，未传的保留原值）。",
+        "description": (
+            "修改已有记录（只改传入的字段，未传的保留原值）。"
+            "传 nutrition/ingredients 或 flavors 时服务端自动重算健康分；"
+            "多口味商品用 flavors 传完整的口味数组（每项 {flavor, spec, nutrition, "
+            "ingredients}），一次覆盖全部口味，不要只传某一个口味的营养表。"
+            "如需强制重算可加 {\"recalc\": true}。"
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {

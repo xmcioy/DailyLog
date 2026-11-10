@@ -21,6 +21,39 @@ RISK_INGREDIENTS = {
     "亚硝酸钠": 8, "甜蜜素": 6, "安赛蜜": 6, "阿斯巴甜": 6,
 }
 
+# 功能性添加剂关键词（用于计数与提示，不逐个重罚）：
+# 增稠/稳定、乳化、水分保持/膨松（含磷酸盐）、防腐、色素、香精、增味、甜味。
+# 早前只认 RISK_INGREDIENTS 那十来个词，配料表里一大串增稠剂/乳化剂/磷酸盐
+# 全被漏检，导致「未检出明显添加剂」+5 反常加分、膨化食品分数虚高。
+ADDITIVE_WORDS = (
+    # 增稠 / 稳定
+    "明胶", "卡拉胶", "黄原胶", "瓜尔胶", "果胶", "琼脂", "海藻酸钠",
+    "羧甲基纤维素钠", "羟丙基二淀粉磷酸酯", "乙酰化二淀粉磷酸酯",
+    "磷酸酯双淀粉", "氧化淀粉", "变性淀粉", "乙酰化二淀粉",
+    # 乳化
+    "单硬脂酸甘油酯", "单,双甘油脂肪酸酯", "双甘油脂肪酸酯", "蔗糖脂肪酸酯",
+    "聚甘油脂肪酸酯", "硬脂酰乳酸钠", "酪蛋白酸钠", "丙二醇脂肪酸酯",
+    # 水分保持 / 膨松 / 磷酸盐
+    "三聚磷酸钠", "焦磷酸钠", "六偏磷酸钠", "磷酸氢二钠", "磷酸二氢钙",
+    "焦磷酸二氢二钠", "碳酸氢钠", "碳酸氢铵", "硫酸铝钾", "硫酸铝铵",
+    "葡萄糖酸-δ-内酯",
+    # 防腐 / 抗氧化
+    "山梨酸钾", "苯甲酸钠", "脱氢乙酸钠", "丙酸钙", "乳酸链球菌素",
+    "特丁基对苯二酚",
+    # 色素 / 香精 / 增味 / 甜味
+    "柠檬黄", "日落黄", "胭脂红", "诱惑红", "亮蓝", "焦糖色", "红曲红",
+    "食品用香精", "食用香精", "香兰素", "乙基麦芽酚", "谷氨酸钠",
+    "呈味核苷酸二钠", "甜蜜素", "安赛蜜", "阿斯巴甜", "三氯蔗糖",
+)
+
+# 原料 / 工艺风险（与 RISK_INGREDIENTS 刻意不重叠，避免同一成分双扣）。
+# 匹配时按词长降序并从文本中剔除命中项，防止「植物油」重复命中「精炼植物油」。
+PROCESS_RISK = {
+    "棕榈油": 6, "代可可脂": 6, "人造奶油": 8, "起酥油": 8, "植脂末": 8,
+    "精炼植物油": 3, "植物油": 2, "大豆油": 2, "菜籽油": 2, "猪油": 4,
+    "麦芽糊精": 3, "麦芽糖浆": 3, "葡萄糖浆": 3,
+}
+
 E_CODE_RE = re.compile(r"E\s?\d{3}[a-z]?", re.I)
 
 # 档次表：分数下限 + 字母档 + 中文档名。
@@ -63,7 +96,9 @@ def score_food(nutrition=None, ingredients=None, additive_count=0, additives=Non
     nut = nutrition or {}
     ing = (ingredients or "") or ""
     reasons = []
-    score = 70.0
+    # 有营养成分表按 70 起评；只有配料表时按 60 起评（缺能量/脂肪/钠等硬指标，
+    # 不能给到「良好以上」的起跑线，否则膨化零食只凭配料就能拿高分）。
+    score = 70.0 if nut else 60.0
 
     # ---- 能量 ----
     en = nut.get("energy_kj")
@@ -97,10 +132,24 @@ def score_food(nutrition=None, ingredients=None, additive_count=0, additives=Non
         elif fat > 10:
             score -= 6
             reasons.append("脂肪略高（10–20g/100g）")
-    sat = nut.get("sat_fat_g") or nut.get("trans_fat_g")
-    if sat is not None and sat >= 5:
-        score -= 8
-        reasons.append("饱和脂肪较多（≥5g/100g）")
+    # 饱和脂肪与反式脂肪分开算：早前用 `sat_fat_g or trans_fat_g` 一把抓，
+    # 饱和脂肪为 0 时会拿反式脂肪顶替，反式脂肪非零时也可能完全不参与评分。
+    sat = nut.get("sat_fat_g")
+    if sat is not None:
+        if sat >= 10:
+            score -= 12
+            reasons.append("饱和脂肪高（≥10g/100g）")
+        elif sat >= 5:
+            score -= 8
+            reasons.append("饱和脂肪较多（≥5g/100g）")
+    tr = nut.get("trans_fat_g")
+    if tr is not None and tr > 0:
+        if tr >= 1:
+            score -= 10
+            reasons.append("含反式脂肪（≥1g/100g）")
+        else:
+            score -= 5
+            reasons.append("检出反式脂肪")
 
     # ---- 碳水 ----
     carb = nut.get("carbs_g")
@@ -145,9 +194,14 @@ def score_food(nutrition=None, ingredients=None, additive_count=0, additives=Non
     add_hits = list(additives or [])
     if not add_hits and ing:
         add_hits = [m for m in RISK_INGREDIENTS if m in ing]
-        e_hits = [re.sub(r"\s", "", e).upper() for e in E_CODE_RE.findall(ing)]
-        add_hits.extend(e_hits)
-    add_n = additive_count if additive_count is not None else len(add_hits)
+        add_hits += [w for w in ADDITIVE_WORDS if w in ing]
+        add_hits += [re.sub(r"\s", "", e).upper() for e in E_CODE_RE.findall(ing)]
+        add_hits = list(dict.fromkeys(add_hits))
+    # 早前这里是 `add_n = additive_count if additive_count is not None else ...`，
+    # 而 additive_count 默认值就是 0，于是只要有配料表就恒判「未检出添加剂 +5」，
+    # 哪怕配料表里几十种添加剂也照样加分——这是膨化/油炸类分数虚高的直接原因。
+    explicit_n = additive_count if isinstance(additive_count, (int, float)) else 0
+    add_n = max(int(explicit_n or 0), len(add_hits))
     if not ing:
         # 未识别到配料表，无法评价添加剂，不加减分
         pass
@@ -163,6 +217,23 @@ def score_food(nutrition=None, ingredients=None, additive_count=0, additives=Non
         score -= 10
         reasons.append(f"添加剂较多（{add_n}种）")
 
+    # ---- 原料 / 工艺风险（油、糖浆、代可可脂等，按词长降序去重匹配）----
+    proc_pen = 0
+    rest = ing
+    for marker in sorted(PROCESS_RISK, key=len, reverse=True):
+        if marker and marker in rest:
+            proc_pen += PROCESS_RISK[marker]
+            reasons.append(f"含「{marker}」")
+            rest = rest.replace(marker, "")
+    score -= min(proc_pen, 12)
+
+    # ---- 主料本身就是糖 / 油（配料表前三位）----
+    if ing:
+        head = [h for h in re.split(r"[、，,;；。]", ing) if h][:3]
+        if any("糖" in h for h in head) or any("油" in h or "奶油" in h for h in head):
+            score -= 4
+            reasons.append("主料含糖/油脂（配料前三位）")
+
     # ---- 配料风险成分 ----
     risk_penalty = 0
     for marker, p in RISK_INGREDIENTS.items():
@@ -171,7 +242,11 @@ def score_food(nutrition=None, ingredients=None, additive_count=0, additives=Non
             reasons.append(f"含风险成分「{marker}」")
     score -= min(risk_penalty, 18)
 
-    score = _cap(score, 5, 99)
+    if not nut:
+        reasons.append("缺少营养成分表，按配料结果起评")
+
+    # 扣分极值兜底：再差的零食也不至于贴到个位数，保留 15 分下限使分档可读。
+    score = _cap(max(score, 15), 5, 99)
     # 档位与档名统一走 GRADE_BANDS：前端 healthGrade() 用同一套阈值，
     # 卡片上的「A/B/C/D」与「优秀/良好/一般/需注意」永远一致。
     grade, level = grade_of(score)

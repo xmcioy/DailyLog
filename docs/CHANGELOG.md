@@ -5,6 +5,33 @@
 
 ---
 
+## 0.6.24（2026-11-10）
+**修：多口味商品被合并成一条记录（以 id=24 蜂小吉酥脆猪肉渣·双拼为样本）**
+
+- 现象：一个商品两个口味（香辣味 80g + 烧烤味 80g，包装上两组配料表、两份营养成分表）只存了一条 `nutrition`，`flavors` 退化为字符串数组 `["香辣味 80克","烧烤味 80克"]`，口味自己的营养表/配料表全丢。
+- 根因：`jsonify_fields` 对 `nutrition` 做 strict 归一（只留标准键），历史录入把第二个口味塞成嵌套键 `香辣味_每100克`，归一化时被静默丢弃；`flavors` 只 `json.dumps` 透传、从不校验结构；前端也只渲染顶层 `nutrition`。
+- **服务端 `server.py`**
+  - 新增 `normalize_flavors()`：统一成对象数组 `[{flavor, spec, nutrition, ingredients, ...}]`，字符串条目自动升级为对象；口味内挂 `flavors` 嵌套层级直接 400。
+  - 新增 `extract_flavor_nutrition()` / `merge_flavors()` / `parse_flavors()`：写入时把 `nutrition` 里的口味嵌套表（如 `香辣味_每100克`）自动提升为 `flavors` 条目并告警，旧数据不再静默丢失。
+  - `compute_health()`：多口味时逐口味 `score_food` / `score_cosmetic`，商品分取**最低分口味**，`health_reason` 注明来源口味。
+  - 评分护栏：新增 `strip_health_override()`，`add` / `update` 一律丢弃调用方传入的 `health_score` / `health_level` / `health_reason` 并强制重算；只有管理员且显式 `force_health=true` 才允许人工复核分落库（`update` 另支持 `recalc=true` 强制重算）。
+- **MCP `mcp_tools.py`**：`add_item` 显式暴露 `flavors`（对象数组 schema，含 `nutrition` / `ingredients` / `spec`）+ 描述写入「多口味铁律」；`update_item` 说明改为「传 flavors 要覆盖全部口味」并提示 `recalc`。
+- **技能 `skill/shopping-log/SKILL.md`**：新增 4.1 节（判据 N 组配料表/N 份营养表 → 必须拆 `flavors`；禁止嵌套键凑数；各口味独立能量反算；回读校验长度与字段），第 6 节口味红线同步收紧。
+- **前端 `site/shared.js` / `index.html` / `public.html`**：新增 `flavorTables()` / `flavorIngredients()` / `isMultiFlavor()`，多口味时按口味各渲染一张营养表 + 独立配料表（`.flavor-blk`）。原先多口味商品只显示一张表，第二个口味在页面上等于不存在。
+- **数据修复**：id=24 已拆为 `flavors=[{烧烤味: 营养表+配料表}, {香辣味: 配料表}]`；香辣味独立营养表原值在历史归一化中丢失，现存原图只拍到正面与实物、无背面营养表，已在 `note` 标注待补拍回填。
+- 测试：新增 `t_flavors_multi`（两口味独立营养/配料/评分取最低）、`t_flavors_legacy_nested`（嵌套子表自动拆 flavors 不丢数据）；`t_health_on_update` 按评分护栏新规则改造（普通用户传分被丢弃、管理员 `force_health` 才保留）。63/63 通过。
+
+---
+
+## 0.6.22（2026-11-08）
+**修：网页编辑弹窗没有评分入口，评价看着也「改不了」**
+- 现象：手机端编辑记录时找不到评分星级，评价改完刷新也不明显，用户判断为「评分和评价都不能改」。
+- 根因：`site/index.html` 的编辑弹窗 `#stepFields` 只有评价 `#fReview` textarea，**从来没有评分控件**（`git log -S fRating` 为空，非回归而是功能缺口）；后端 `POST /api/update` 的 `allowed` 白名单与 `/api/add` 本来就支持 `rating` / `review`，数据层无需改动。
+- **前端新增评分控件**：`#fRating` 滑块（0~5，`step=0.5`，保留 3.5 这类半星）+ `#fRatingStars` 星级预览（复用 shared.js 的 `starStr`）+ 数值文案 + 「清除」按钮（置 0）；新增 `setRating()` / `syncRating()` / `ratingValue()`。
+- 控件所在行**不加 `.only-new`**，新增 / 编辑 / 复购三种模式都可见；`openEditModal` 回填 `it.rating`、`openAddModal` 归零、`pickReuse` 预填原评分。
+- `submitItem` 的 `base` 增加 `rating:ratingValue()`（0 表示未评分，`starStr(0)` 不渲染星级）；复购分支同样带上 `rating`，避免「再买一次」时把已有评分带丢。
+- 测试：新增 `t_update_rating_review`（半星落库、只改评分不清评价、只改评价不丢评分、0 分清零）与 `t_edit_rating_field`（控件存在、编辑态可见、回填与提交字段齐全），58/58 通过。
+
 ## 0.6.15（2026-11-07）
 
 **修：录入链路要反复返工——营养键名不认、扩展字段改了不生效、站点数据不刷新、MCP 缺工具**

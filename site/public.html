@@ -139,6 +139,8 @@ details.extra[open] summary{border-bottom:1px dashed var(--line)}
 .nutri td.hi{color:var(--bad);font-weight:700}
 .nutri td.mid{color:var(--warn);font-weight:600}
 .ing{color:var(--muted);margin:6px 0;font-size:12px;line-height:1.6}
+.flavor-blk{border-left:3px solid var(--line);padding-left:8px;margin:10px 0}
+.flavor-name{font-weight:700;font-size:13px;margin:6px 0 2px}
 .note{background:var(--panel);border-left:3px solid var(--accent);border-radius:6px;padding:8px 10px;color:var(--muted);line-height:1.6;white-space:pre-line;margin:6px 0}
 
 /* 分页 */
@@ -247,10 +249,13 @@ const $ = id => document.getElementById(id);
 /* 图片统一走 /api/public-image？p=... ：
    nginx 对 /images/* 要求登录，公开广场是免登录页，直连会被 302 到登录页导致图片全裂；
    该接口由后端逐张校验「这张图确实属于某条公开记录」后才流出。 */
+/* 本次页面加载的时间戳：/api/public-image 带 Cache-Control max-age=86400，
+   后台旋转过图片后，浏览器一天内都会拿旧图；这里统一加 &t= 强制取新文件。 */
+const STAMP = Date.now();
 function normPath(p){
   const s=String(p||"").trim().replace(/^\/+/,"");
   if(!s) return "";
-  return "/api/public-image?p="+encodeURIComponent(s);
+  return "/api/public-image?p="+encodeURIComponent(s)+"&t="+STAMP;
 }
 
 /* 注：esc / healthColor / starStr(半星) / initial / NUTRI_* / nutriTable 全部来自 shared.js，
@@ -356,10 +361,10 @@ function load(){
 function detailBlocks(it){
   const s = it.health_score!=null ? it.health_score : null;
   const hg = it.health_grade || (s!=null ? healthGrade(s) : null);
-  const b1 = (it.ingredients || it.nutrition_analysis || it.health_reason || (it.nutrition && Object.keys(it.nutrition).length))
+  const b1 = (it.ingredients || it.nutrition_analysis || it.health_reason || (it.nutrition && Object.keys(it.nutrition).length) || (Array.isArray(it.flavors) && it.flavors.length))
     ? `<details class="extra"><summary>营养成分 + 配料表${s!=null?` · 健康指数 ${Math.round(s)}（${esc(hg||"")} ${esc(it.health_level||"")}）`:""}</summary>
-        ${nutriTable(it.nutrition)}
-        ${it.ingredients?`<div class="ing"><b>配料</b>：${esc(it.ingredients)}</div>`:""}
+        ${flavorTables(it)}
+        ${isMultiFlavor(it) ? flavorIngredients(it) : (it.ingredients?`<div class="ing"><b>配料</b>：${esc(it.ingredients)}</div>`:"")}
         ${it.health_reason?`<div class="note">健康评分理由：${esc(it.health_reason)}</div>`:""}
         ${it.nutrition_analysis?`<div class="note">${esc(it.nutrition_analysis)}</div>`:""}
       </details>` : "";

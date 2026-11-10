@@ -109,6 +109,11 @@ a.btn{text-decoration:none}
 .card .price{font-size:19px;font-weight:800;color:var(--accent)}
 .card .price .qty{font-size:12px;color:var(--muted);font-weight:500}
 .star{color:#f5b301;font-size:13px;letter-spacing:1px}
+.rating-pick{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.rating-pick .stars{font-size:19px;letter-spacing:2px;line-height:1}
+.rating-pick input[type=range]{flex:1;min-width:130px;accent-color:#f5b301;height:22px}
+.rating-pick .rv{font-size:12px;color:var(--muted);min-width:44px;text-align:right}
+.rating-pick .clr{font-size:11px;padding:3px 9px;border-radius:8px;background:var(--panel2);border:1px solid var(--line);color:var(--muted);cursor:pointer}
 /* .stars 星级样式（含半星）由 shared.js 注入，此处不再重复定义 */
 .review{font-size:13px;color:var(--text);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .tags{display:flex;flex-wrap:wrap;gap:6px;margin-top:2px}
@@ -157,6 +162,8 @@ table.nutri{width:100%;margin:8px 0;font-size:12px}
 table.nutri td,table.nutri th{padding:5px 8px}
 table.nutri td.hi{color:var(--bad);font-weight:700}
 table.nutri td.mid{color:var(--warn);font-weight:600}
+.flavor-blk{border-left:3px solid var(--line);padding-left:8px;margin:10px 0}
+.flavor-name{font-weight:700;font-size:13px;margin:6px 0 2px}
 .ing{color:var(--muted);margin:6px 0}
 .note{background:var(--panel2);border-left:3px solid var(--accent);border-radius:6px;padding:8px 10px;color:var(--muted);line-height:1.6;white-space:pre-line}
 
@@ -189,6 +196,11 @@ table.nutri td.mid{color:var(--warn);font-weight:600}
 /* 用 .mini-del 而不是 .del：.del 是「删除整条记录」的全局委托类，
    两者同名会把「删这张图」误判成「删整个商品」（0.6.14 修） */
 .mini .mini-del{position:absolute;top:2px;right:2px;width:18px;height:18px;border:0;border-radius:50%;background:rgba(0,0,0,.62);color:#fff;font-size:11px;line-height:18px;text-align:center;cursor:pointer;padding:0}
+/* 图片旋转：底部两个小圆钮，和右上角删除分开，避免误触 */
+.mini .mini-rot{position:absolute;bottom:2px;width:18px;height:18px;border:0;border-radius:50%;background:rgba(0,0,0,.62);color:#fff;font-size:12px;line-height:18px;text-align:center;cursor:pointer;padding:0}
+.mini .mini-rot.l{left:2px}
+.mini .mini-rot.r{right:2px}
+.mini .mini-rot:disabled{opacity:.45;cursor:default}
 .mini .up{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.45);color:#fff;font-size:11px}
 .file-row .fname{color:var(--muted);font-size:12px}
 /* ---- 分步表单 ---- */
@@ -434,6 +446,13 @@ button.sm{padding:6px 12px;font-size:12px;border-radius:8px}
             </select></div>
           <div class="full only-new"><label>配料表 <em class="src" id="srcIngredients"></em></label>
             <input id="fIngredients" placeholder="如：水、小麦粉、白砂糖…"></div>
+          <div class="full"><label>评分 <em class="src" id="srcRating"></em></label>
+            <div class="rating-pick">
+              <span id="fRatingStars"></span>
+              <input type="range" id="fRating" min="0" max="5" step="0.5" value="0" oninput="syncRating()">
+              <span class="rv" id="fRatingVal">未评分</span>
+              <button type="button" class="clr" id="fRatingClear">清除</button>
+            </div></div>
           <div class="full"><label>评价</label><textarea id="fReview" placeholder="使用体验、优缺点…"></textarea></div>
         </div>
       </div>
@@ -634,10 +653,10 @@ function purchaseBlockHTML(it){
 function extraBlocks(it){
   const s = healthOf(it);
   const grade = gradeOf(it);
-  const b1 = (it.ingredients || it.nutrition_analysis || it.health_reason || (it.nutrition && Object.keys(it.nutrition).length))
+  const b1 = (it.ingredients || it.nutrition_analysis || it.health_reason || (it.nutrition && Object.keys(it.nutrition).length) || (Array.isArray(it.flavors) && it.flavors.length))
     ? `<details class="extra"><summary>营养成分 + 配料表${s!=null?` · 健康指数 ${s}（${grade} ${esc(it.health_level||GRADE_LABEL[grade]||"")}）`:""}</summary>
-      ${nutriTable(it.nutrition)}
-      ${it.ingredients?`<div class="ing"><b>配料</b>：${esc(it.ingredients)}</div>`:""}
+      ${flavorTables(it)}
+      ${isMultiFlavor(it) ? flavorIngredients(it) : (it.ingredients?`<div class="ing"><b>配料</b>：${esc(it.ingredients)}</div>`:"")}
       ${it.nutrition_analysis?`<div class="note">${esc(it.nutrition_analysis)}</div>`:""}
       ${it.health_reason?`<div class="note">健康评分理由：${esc(it.health_reason)}</div>`:""}
     </details>` : "";
@@ -748,7 +767,7 @@ function renderCharts(list){
 function cardBodyHTML(it, withDel){
   const imgs=it.images||[];
   const thumb = imgs.length
-    ? `<img src="${esc(imgs[0])}" alt="" loading="lazy" onclick="event.stopPropagation();openLb(${it.id},0)">
+    ? `<img src="${esc(imgs[0])}?t=${imgStamp}" alt="" loading="lazy" onclick="event.stopPropagation();openLb(${it.id},0)">
        ${imgs.length>1?`<span class="n-img">${imgs.length} 张</span>`:""}`
     : `<span class="ph">${CAT_ICON[it.category]||"📦"}</span>`;
   const srcTag = it.source && String(it.source).includes("示例") ? `<span class="src-tag">示例数据</span>` : "";
@@ -802,7 +821,9 @@ function buildUnits(list){
   });
   const units=[];
   Object.keys(byGroup).forEach(k=>{
-    const items=byGroup[k];
+    /* 组内口味固定按录入先后（id 升序），「第一个口味」= 最早录入那条，
+       不随当前排序漂移；tab 顺序因此稳定，排序键也永远取它 */
+    const items=byGroup[k].slice().sort((a,b)=>(Number(a.id)||0)-(Number(b.id)||0));
     const anchor=items.reduce((a,b)=> ((b.purchase_date||"")>(a.purchase_date||"")?b:a), items[0]);
     units.push({type:"group", key:k, items, date:anchor.purchase_date||""});
   });
@@ -810,12 +831,38 @@ function buildUnits(list){
   return units;
 }
 
+/* ---- 排序（0.6.18）：统一在「单元」级别排序 --------------------------------
+   旧实现先对原始 item 排序、再聚合成组，组的位置由「组内哪条记录恰好排在前面」
+   决定，tab 顺序也跟着跳，所以换任何排序都显得乱。
+   现在：组单元取第一个口味（buildUnits 里已固定为最早录入那条）的字段值作为排序键，
+   单条取自己的字段；排序键并列时按日期降序、再按 id 降序兜底，结果稳定可预期。 */
+function unitHead(u){ return u.type==="group" ? u.items[0] : u.item; }
+function unitVal(u,f){
+  const it=unitHead(u)||{};
+  if(f==="price") return Number(it.price)||0;
+  if(f==="rating") return Number(it.rating)||0;
+  return String(it.purchase_date||"");
+}
+function sortUnits(units,s){
+  const f = (s==="price"||s==="priceAsc")?"price" : (s==="rating")?"rating" : "date";
+  const asc = (s==="dateAsc"||s==="priceAsc");
+  return units.slice().sort((a,b)=>{
+    const va=unitVal(a,f), vb=unitVal(b,f);
+    const r = (f==="date")? String(va).localeCompare(String(vb)) : (va-vb);
+    if(r) return asc? r : -r;
+    const ha=unitHead(a)||{}, hb=unitHead(b)||{};
+    const da=String(ha.purchase_date||""), db=String(hb.purchase_date||"");
+    if(da!==db) return db.localeCompare(da);      /* 并列时新的在前 */
+    return (Number(hb.id)||0)-(Number(ha.id)||0);  /* 最后按 id 稳定兜底 */
+  });
+}
+
 function renderTable(list){
   if(!list.length) return `<div class="empty">没有符合条件的记录</div>`;
   return `<div class="panel" style="overflow:auto"><table>
     <thead><tr><th>图片</th><th>日期</th><th>分类</th><th>名称</th><th>品牌/渠道</th><th class="num">价格</th><th>评分</th><th>评价</th><th>回购</th></tr></thead>
     <tbody>${list.map(it=>`<tr class="trow">
-      <td>${it.images&&it.images.length?`<img src="${esc(it.images[0])}" onclick="openLb(${it.id},0)">`:"—"}</td>
+      <td>${it.images&&it.images.length?`<img src="/${esc(it.images[0])}?t=${imgStamp}" onclick="openLb(${it.id},0)">`:"—"}</td>
       <td>${esc(it.purchase_date||"")}</td>
       <td>${esc(it.category||"其他")}</td>
       <td><b>${esc(it.name)}</b></td>
@@ -835,18 +882,16 @@ function render(){
   if(state.view==="table"){ c.innerHTML=renderTable(list); return; }
 
   /* 卡片视图 + 品类分组（同一品类内多规格/口味聚合为 tab 卡片，单条商品也有汇总归属） */
-  const units=buildUnits(list);
-  const groups={}; units.forEach(u=>{
+  const units=sortUnits(buildUnits(list), state.sort);
+  /* 品类分区也跟随当前排序：Map 保持插入顺序，等于「各品类在排序结果中首次出现的位置」。
+     原来品类块固定按金额降序，切换排序时块顺序纹丝不动，看起来就像排序没生效。 */
+  const groups=new Map(); units.forEach(u=>{
     const cat=(u.item||u.items[0]).category||"其他";
-    (groups[cat]=groups[cat]||[]).push(u);
+    if(!groups.has(cat)) groups.set(cat,[]);
+    groups.get(cat).push(u);
   });
   const total=list.reduce((s,i)=>s+amt(i),0);
-  const cats=Object.keys(groups).sort((a,b)=>
-    groups[b].reduce((s,u)=>s+(u.items||[u.item]).reduce((x,i)=>x+amt(i),0),0)-
-    groups[a].reduce((s,u)=>s+(u.items||[u.item]).reduce((x,i)=>x+amt(i),0),0)
-  );
-  c.innerHTML = cats.map(cat=>{
-    const arr=groups[cat];
+  c.innerHTML = [...groups].map(([cat,arr])=>{
     const sum=arr.reduce((s,u)=>s+(u.items||[u.item]).reduce((x,i)=>x+amt(i),0),0);
     const pct=total? Math.round(sum/total*100):0;
     const g=`<div class="month-gap"><h2>${CAT_ICON[cat]||"📦"} ${esc(cat)}</h2><span>${arr.length} 件 · ${money(sum)}${pct?` · ${pct}%`:""}</span></div>`;
@@ -862,7 +907,8 @@ function openLb(id,i){
   document.getElementById("lb").classList.add("on"); showLb();
 }
 function showLb(){
-  document.getElementById("lbImg").src=lbList[lbI];
+  // 大图同样加时间戳：旋转是原地覆盖，不加参数会看到旧图
+  document.getElementById("lbImg").src=lbList[lbI]+(lbList[lbI].includes("?")?"":"?t="+Date.now());
   document.getElementById("lbCap").textContent=`${lbItem.name} · ${money(lbItem.price)} · ${lbItem.purchase_date}（${lbI+1}/${lbList.length}）`;
 }
 document.getElementById("lbNext").onclick=()=>{lbI=(lbI+1)%lbList.length;showLb();};
@@ -956,13 +1002,18 @@ function markSrc(fieldId){
 /* ---------- 图片：选好即上传，保存时只提交路径 ---------- */
 let formImages=[];   // 已归档图片的相对路径（images/YYYY-MM/xxx.jpg）
 let uploading=0;
+/* 图片缓存破坏用：旋转是原地覆盖同一个路径，URL 不变的话浏览器会继续显示旧图。
+   每次开弹窗/转完图都换一个时间戳，保证展示的是磁盘上的最新内容。 */
+let imgStamp=Date.now();
 
 function renderThumbs(){
   const box=document.getElementById("thumbStrip");
   if(!box) return;
   const items=formImages.map((p,idx)=>
-    `<div class="mini"><img src="/${esc(p)}" alt="">
-       <button class="mini-del" type="button" data-idx="${idx}" title="删除这张">✕</button></div>`).join("");
+    `<div class="mini"><img src="/${esc(p)}?t=${imgStamp}" alt="">
+       <button class="mini-del" type="button" data-idx="${idx}" title="删除这张">✕</button>
+       <button class="mini-rot l" type="button" data-idx="${idx}" data-deg="-90" title="向左转 90°">↺</button>
+       <button class="mini-rot r" type="button" data-idx="${idx}" data-deg="90" title="向右转 90°">↻</button></div>`).join("");
   const busy=uploading>0?'<div class="mini"><div class="up">上传中…</div></div>':"";
   box.innerHTML=items+busy;
   box.querySelectorAll(".mini-del").forEach(b=>{
@@ -972,6 +1023,35 @@ function renderThumbs(){
       renderThumbs(); updateImgHint();
     };
   });
+  box.querySelectorAll(".mini-rot").forEach(b=>{
+    b.onclick=ev=>{
+      ev.stopPropagation();
+      rotateImage(+b.dataset.idx, +b.dataset.deg);
+    };
+  });
+}
+
+/* 旋转图片：立即写盘（路径不变），所以「编辑态」和「新增态」都能用；
+   方向不满意可以连续点，每次累加 90°。 */
+function rotateImage(idx, deg){
+  const p=formImages[idx];
+  if(!p || uploading>0) return;
+  const btns=document.querySelectorAll("#thumbStrip .mini-rot");
+  btns.forEach(b=>b.disabled=true);
+  api("/images/rotate",{method:"POST",body:JSON.stringify({path:p,degrees:deg})})
+    .then(d=>{
+      btns.forEach(b=>b.disabled=false);
+      if(!d.ok){ alert("旋转失败："+(d.error||"未知错误")); return; }
+      imgStamp=Date.now();          // 换时间戳，缩略图/列表图才会重新取图
+      renderThumbs();
+      loadItems();                  // 外部卡片、表格、复购列表同步刷新（imgStamp 已变，不取缓存图）
+      const tip=document.getElementById("ocrTip");
+      if(tip) tip.textContent="已旋转并保存。方向不满意可以继续转；需要重新识别请点「重新识别」。";
+    })
+    .catch(e=>{
+      btns.forEach(b=>b.disabled=false);
+      alert("旋转失败："+e.message);
+    });
 }
 function updateImgHint(){
   const n=formImages.length;
@@ -1080,7 +1160,7 @@ function renderReuseList(){
   const list=(q? all.filter(it=>[it.name,it.brand,it.category].filter(Boolean).join(" ").toLowerCase().includes(q)) : all).slice(0,10);
   if(!list.length){ box.innerHTML=`<div class="rm" style="color:var(--muted);font-size:12px">${q?"没找到匹配的商品":"还没有记录，先传图或手动新增一件吧"}</div>`; return; }
   box.innerHTML=list.map(it=>{
-    const img=(it.images&&it.images.length)?`<img src="/${esc(it.images[0])}" alt="">`:`<span style="width:30px"></span>`;
+    const img=(it.images&&it.images.length)?`<img src="/${esc(it.images[0])}?t=${imgStamp}" alt="">`:`<span style="width:30px"></span>`;
     return `<div class="reuse-item" data-id="${it.id}">
       ${img}
       <span><span class="rn">${esc(it.name)}</span>${it.brand?` <span class="rm">· ${esc(it.brand)}</span>`:""}</span>
@@ -1105,6 +1185,7 @@ function pickReuse(id){
   if(document.getElementById("fPrice").value==="" && p.price!=null) document.getElementById("fPrice").value=p.price;
   if(!document.getElementById("fChannel").value && p.channel) document.getElementById("fChannel").value=p.channel;
   document.getElementById("fQuantity").value=1;
+  setRating(it.rating!=null?it.rating:0);
   document.getElementById("fDate").value=todayStr();
 }
 function clearReuse(){
@@ -1130,7 +1211,8 @@ function openAddModal(){
   document.getElementById("fQuantity").value="1";
   document.getElementById("fVisibility").value="public";
   document.getElementById("fImg").value="";
-  formImages=[]; uploading=0;
+  setRating(0);
+  formImages=[]; uploading=0; imgStamp=Date.now();
   renderThumbs(); updateImgHint();
   // 0.6.0：新增默认只显示「传图 / 选已有商品」，识别完再展开字段
   reuseId=null;
@@ -1174,6 +1256,7 @@ function openEditModal(id){
   document.getElementById("fReview").value=it.review||"";
   document.getElementById("fVisibility").value=it.visibility||"public";
   document.getElementById("fShareNote").value=it.share_note||"";
+  setRating(it.rating!=null?it.rating:0);
   document.getElementById("fImg").value="";
   // 必须回填：submitItem 会提交这些字段，不回填等于用空值覆盖原值
   document.getElementById("fBrand").value=it.brand||"";
@@ -1182,11 +1265,29 @@ function openEditModal(id){
   document.getElementById("fShelf").value=it.shelf_life||"";
   document.getElementById("fIngredients").value=it.ingredients||"";
   document.getElementById("fRepurchase").value=it.repurchase||"";
-  // 已有图片全部列出来，可单张删除
+  // 已有图片全部列出来，可单张删除 / 旋转
   formImages=(it.images||[]).slice(); uploading=0;
+  imgStamp=Date.now();          // 每次开弹窗都取最新文件，避免看到旋转前的缓存图
   renderThumbs(); updateImgHint();
   syncShareNote();
   m.classList.add("on");
+}
+/* 评分星级：0~5，0.5 步进；0 表示未评分。
+   items.rating 为 REAL 列，后端 /add 与 /update 白名单均含 rating，前端只补录入入口。 */
+function ratingValue(){
+  return Math.max(0, Math.min(5, Number(document.getElementById("fRating").value)||0));
+}
+function syncRating(){
+  const v=ratingValue();
+  document.getElementById("fRatingStars").innerHTML = v>0
+    ? starStr(v)
+    : '<span class="stars"><i>★</i><i>★</i><i>★</i><i>★</i><i>★</i></span>';
+  document.getElementById("fRatingVal").textContent =
+    v>0 ? ((Math.round(v*10)%10===0 ? v.toFixed(0) : v.toFixed(1))+" 星") : "未评分";
+}
+function setRating(v){
+  document.getElementById("fRating").value = Math.max(0, Math.min(5, Number(v)||0));
+  syncRating();
 }
 function submitItem(){
   const id=document.getElementById("fId").value;
@@ -1202,7 +1303,7 @@ function submitItem(){
   if(uploading>0){ alert("图片还在上传，请稍候再保存"); return; }
   const base={name,price,category,brand:document.getElementById("fBrand").value.trim(),
     channel,quantity:document.getElementById("fQuantity").value||"1",
-    purchase_date:date,review,
+    purchase_date:date,rating:ratingValue(),review,
     expiry_date:document.getElementById("fExpiry").value||"",
     shelf_life:document.getElementById("fShelf").value.trim(),
     ingredients:document.getElementById("fIngredients").value.trim(),
@@ -1218,7 +1319,7 @@ function submitItem(){
     // 复购已有商品：只新增一条购买记录
     api("/add",{method:"POST",body:JSON.stringify({
       item_id:reuseId, price, purchase_date:date, quantity:document.getElementById("fQuantity").value||"1",
-      channel, review:review||undefined
+      channel, review:review||undefined, rating:ratingValue()
     })}).then(done);
     return;
   }
@@ -1474,6 +1575,7 @@ document.getElementById("settingsBtn").onclick=openSettings;
 document.getElementById("modalClose").onclick=()=>document.getElementById("itemModal").classList.remove("on");
 document.getElementById("settingsClose").onclick=()=>document.getElementById("settingsModal").classList.remove("on");
 document.getElementById("itemSave").onclick=submitItem;
+document.getElementById("fRatingClear").onclick=()=>setRating(0);
 /* 传图区：点击选择 + 拖拽上传 */
 (function(){
   const zone=document.getElementById("dropZone"), inp=document.getElementById("fImg");
