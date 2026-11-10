@@ -91,9 +91,18 @@ quantity: <数量>
 channel: <渠道>
 rating: <1-5>
 tags: [<标签>]
-nutrition: {energy_kj: 1907, protein_g: 12.5, fat_g: 14.1, carbs_g: 69, sugar_g: 0, sodium_mg: 1026}
-ingredients: <配料表原文>
-flavors: [<口味×数量>]
+nutrition: {energy_kj: 1907, protein_g: 12.5, fat_g: 14.1, carbs_g: 69, sugar_g: 0, sodium_mg: 1026}   # 多口味时这里写基准口味，其余见 flavors
+ingredients: <配料表原文>   # 多口味时写基准口味配料，其余见 flavors
+flavors:
+  - flavor: <口味名1>
+    spec: <规格，如 80g>
+    nutrition: {energy_kj: , protein_g: , fat_g: , carbs_g: , sugar_g: , sodium_mg: }
+    ingredients: <该口味配料表原文>
+  - flavor: <口味名2>
+    spec: <规格>
+    nutrition: {…}
+    ingredients: <该口味配料表原文>
+# 单口味商品写 flavors: [] 或不写，切勿用字符串数组占位
 produced_date: <生产日期>
 expiry_date: <到期日>
 shelf_life: <保质期>
