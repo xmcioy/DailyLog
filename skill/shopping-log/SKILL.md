@@ -75,6 +75,19 @@ description: 记录老板的购物信息到本地购物知识库。触发场景�
 6. 单口味商品：可只填 `flavor_name` 或不填，**不要**为凑格式造 `flavors`。
 7. 录入后 `get_item(id)` 回读，确认 `flavors` 长度 = 口味数且每项都有 `nutrition` + `ingredients`；缺项视为录入未完成。
 
+### 4.2 分组多口味 = 多条独立记录 + 展示合并（product_group）
+
+**判据**：同一个商品的不同口味，**价格 / 规格 / 购买批次 / 图片 / 厂商产地各不相同**（如「谷饲安格斯肥牛卷 1kg ¥47.9」「澳洲谷饲安格斯肥牛卷 1kg ¥51.7」「草原牛肉卷 300g ¥13」），本质是 **同一商品的 N 个口味，各买各的**。
+
+强制做法：
+
+1. **一个口味一条独立记录**（`add_item` 调 N 次），每条各自带真实 `price` / `purchase_date` / `specs` / `images` / 厂商产地；`name` 可为统一商品名，也可带口味差异（如「超盒算NB 谷饲安格斯肥牛卷 1kg」）；合并展示的唯一依据是同组 `product_group` 相同，`flavor_name` 必填，用于区分口味与切换 tab。
+2. 每条都传 **相同的 `product_group`**（建议 slug：`品牌_品名_日期`，如 `hema_nb_niuroujuan_20261113`）+ **各自的 `flavor_name`**（如「谷饲安格斯肥牛卷」）。两者**必须成对传入**，只传一个会被 MCP 拒绝。
+3. 展示端按 `product_group` 自动合并为一个商品、口味可切换（站点 `site/index.html` 分组渲染）；统计/账目仍按各口味真实价格分别计。
+4. **禁止**把这种"各买各的"多口味压成一条记录 + `flavors` —— 那会丢掉各口味的独立价格、购买日期与图片；反过来，一次购买整包多口味、只有营养/配料不同时，才用 4.1 的 `flavors`。
+5. 纠正/重构分组时：先用 `get_item` 拿到 `purchases[].id`，多余的购买笔数用 `delete_purchase` 清理（别删商品档案）；改分组归属用 `update_item` 传 `product_group` + `flavor_name`（成对）。
+6. 录入后 `get_item` 回读，确认同组各条 `product_group` 相同、`flavor_name` 互不相同、`price` 各自正确。
+
 ## 5. 本地 Markdown 模板（紧凑版）
 
 ```markdown

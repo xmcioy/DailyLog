@@ -140,6 +140,32 @@ def t_list_items(api, args):
             "items": slim}
 
 
+def _squash(v):
+    if v is None:
+        return ""
+    return str(v).strip()
+
+
+def _check_group(item):
+    """分组多口味：product_group + flavor_name 必须成对出现。
+
+    一个商品多个口味 = 多条独立商品记录，共享同一个 product_group（建议 slug），
+    各自 flavor_name 区分口味；展示端按 product_group 合并为一个商品、口味可切换。
+    与 flavors 数组的区别：flavors 是同一 SKU 内的口味明细，不产生独立商品页。
+    """
+    pg = _squash(item.get("product_group"))
+    fn = _squash(item.get("flavor_name"))
+    if pg and not fn:
+        raise RuntimeError("传了 product_group 就必须同时传 flavor_name（口味名）")
+    if fn and not pg:
+        raise RuntimeError("传了 flavor_name 就必须同时传 product_group（分组标识）")
+    if pg:
+        item["product_group"] = pg
+    if fn:
+        item["flavor_name"] = fn
+    return item
+
+
 def t_get_item(api, args):
     iid = int(args["id"])
     d = api("GET", "/items")
@@ -155,6 +181,7 @@ def t_add_item(api, args):
         if k == "item" or v is None:
             continue
         item.setdefault(k, v)
+    _check_group(item)
     # 复购已有商品：传 item_id 即可，只新增一条购买记录，商品档案不重复建
     if item.get("item_id"):
         if item.get("price") is None or item.get("price") == "":
@@ -199,6 +226,8 @@ def t_update_item(api, args):
             continue
         body.setdefault(k, v)
     body["id"] = int(iid)
+    if "product_group" in body or "flavor_name" in body:
+        _check_group(body)
     if isinstance(body.get("tags"), list):
         body["tags"] = ",".join(str(x) for x in body["tags"])
     if isinstance(body.get("nutrition"), dict):
@@ -220,6 +249,20 @@ def t_delete_item(api, args):
     if not res.get("ok"):
         raise RuntimeError(res.get("error") or "删除失败")
     return {"id": iid, "deleted": True}
+
+
+def t_delete_purchase(api, args):
+    pid = args.get("id")
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        raise RuntimeError("缺少 id（purchases 里的购买记录 id，可从 get_item 返回的 purchases 取）")
+    res = api("POST", "/purchase/delete", {"id": pid})
+    if not res.get("ok"):
+        raise RuntimeError(res.get("error") or "删除购买记录失败")
+    return {"id": pid, "deleted": True, "item_id": res.get("item_id"),
+            "remaining_purchase_count": res.get("purchase_count"),
+            "site_synced": (res.get("site") or {}).get("ok")}
 
 
 def t_upload_images(api, args):
@@ -404,6 +447,22 @@ TOOLS = [
                         ]
                     },
                 },
+                "product_group": {
+                    "type": "string",
+                    "description": (
+                        "分组多口味标识：同一商品的不同口味各建一条独立记录时，各条传同一个 "
+                        "product_group（建议 slug，如 hema_nb_niuroujuan_20261113）；"
+                        "展示端按它合并为一个商品、口味可切换。必须与 flavor_name 成对传入；"
+                        "单口味商品不要传"
+                    ),
+                },
+                "flavor_name": {
+                    "type": "string",
+                    "description": (
+                        "口味名（如「谷饲安格斯肥牛卷」「草原牛肉卷」），必须与 product_group 成对传入。"
+                        "记录仍各自独立（价格/日期/规格/图片/厂商各归各），仅展示合并"
+                    ),
+                },
                 "item": {"type": "object", "description": "其它任意字段，透传给服务端",
                          "additionalProperties": True},
             },
@@ -437,6 +496,22 @@ TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {"id": {"type": "integer"}},
+            "required": ["id"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "delete_purchase",
+        "description": (
+            "删除某商品下的一条购买记录（不动商品档案、不删图片）。"
+            "用于把误拆成多条商品的分组多口味记录合并回一条："
+            "保留基准商品，其余商品逐条 delete_purchase 清空购买记录后再 delete_item。"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "id": {"type": "integer", "description": "购买记录 id（purchases.id）"},
+            },
             "required": ["id"],
             "additionalProperties": False,
         },
@@ -498,6 +573,7 @@ HANDLERS = {
     "add_item": t_add_item,
     "update_item": t_update_item,
     "delete_item": t_delete_item,
+    "delete_purchase": t_delete_purchase,
     "upload_images": t_upload_images,
     "public_feed": t_public_feed,
     "stats": t_stats,
