@@ -1076,6 +1076,106 @@ def t_unit_sort(s):
     assert_eq(d["rating"], ["单B", "单A", "G"], "评分↓ 应取首口味 rating，不得取组内最高分")
 
 
+@case("保质期提醒页：到期日解析与三段分组（node 实跑 expiry.html）")
+def t_expiry_buckets(s):
+    """site/expiry.html：顶部即将到期 / 中间一个月以上 / 底部已过期。
+    到期日优先取 expiry_date（可能带「（生产日期+保质期推算）」这类中文后缀），
+    缺失时按 produced_date + shelf_life（天/个月/年）推算，两者都没有的记录不纳入提醒。
+    勾选「吃完了」的条目不写库，只在本机 localStorage 记忆，并从提醒三段中移除。"""
+    html = (ROOT / "site" / "expiry.html").read_text(encoding="utf-8")
+    index = (ROOT / "site" / "index.html").read_text(encoding="utf-8")
+    assert_true('href="/expiry.html"' in index, "index.html 缺少保质期提醒入口")
+    assert_true("function classify" in html, "缺少三段分组 classify")
+    assert_true('href="/index.html#item-' in html, "提醒行未链接到记录详情（#item-<id>）")
+    # 深链落点：卡片必须带 id，且首页要能处理 #item-<id>（含路由切换后的 hashchange）
+    assert_true('id="item-${it.id}"' in index, "cardHTML 未输出 id=\"item-<id>\" 锚点")
+    assert_true('id="item-${items[0].id}"' in index, "groupHTML 未输出组锚点")
+    assert_true("function jumpToHash" in index, "index.html 缺少 jumpToHash 深链处理")
+    assert_true('addEventListener("hashchange"' in index, "index.html 未监听 hashchange")
+
+    node = shutil.which("node")
+    if not node:
+        return
+
+    js = r"""
+    const html = __HTML__;
+    function grab(name){
+      const i = html.indexOf("function " + name + "(");
+      if (i < 0) throw new Error("missing " + name);
+      let depth = 0, started = false;
+      for (let j = i; j < html.length; j++){
+        const ch = html[j];
+        if (ch === "{"){ depth++; started = true; }
+        else if (ch === "}"){ depth--; if (started && depth === 0) return html.slice(i, j+1); }
+      }
+      throw new Error("unbalanced " + name);
+    }
+    function grabLine(marker){
+      const i = html.indexOf(marker);
+      if (i < 0) throw new Error("missing " + marker);
+      return html.slice(i, html.indexOf("\n", i)).replace("const TODAY", "var TODAY");
+    }
+    eval(grabLine("const TODAY"));
+    eval(grab("parseDate")); eval(grab("calcExpiry")); eval(grab("expiryOf"));
+    eval(grab("daysLeft")); eval(grab("fmtDate")); eval(grab("label")); eval(grab("classify"));
+    eval(grab("splitRows"));
+
+    const DAY = 86400000;
+    const exp = o => { const d = expiryOf(o); return d ? fmtDate(d) : null; };
+
+    // 三段分组：左边界 30 天仍算「即将到期」，31 天进「一个月以上」，负数进「已过期」
+    const mk = (id, left) => ({ it: { id, name: "n" + id }, left });
+    const c = classify([mk(1,5), mk(2,0), mk(3,45), mk(4,40), mk(5,-1), mk(6,-10), mk(7,31), mk(8,30)]);
+    const ids = arr => arr.map(r => r.it.id);
+
+    // 勾选「吃完了」的从提醒三段里摘掉，其余保持原排序
+    const sp = splitRows([mk(1,5), mk(2,-1), mk(3,45), mk(4,40)], { "3": 1, "1": 1 });
+
+    console.log(JSON.stringify({
+      plain:   exp({expiry_date:"2026-12-02"}),
+      suffix:  exp({expiry_date:"2026-12-02（生产日期+保质期30天推算）"}),
+      short:   exp({expiry_date:"2026/12/2"}),
+      byDays:  exp({produced_date:"2026-10-01", shelf_life:"30天"}),
+      byMonth: exp({produced_date:"2026-08-20", shelf_life:"6个月"}),
+      byYear:  exp({produced_date:"2026-01-10", shelf_life:"1年"}),
+      none:    expiryOf({name:"没有日期", shelf_life:"12个月"}),
+      left:    daysLeft(new Date(TODAY.getTime() + 7*DAY)),
+      labels:  [label(-10), label(0), label(3)],
+      soon: ids(c.soon), later: ids(c.later), overdue: ids(c.overdue),
+      counts: [c.soon.length, c.later.length, c.overdue.length],
+      splitLive: ids(sp.live), splitEaten: ids(sp.eaten)
+    }));
+    """
+    js = js.replace("__HTML__", json.dumps(html))
+    r = subprocess.run([node, "-e", js], capture_output=True, text=True, timeout=60)
+    assert_eq(r.returncode, 0, f"expiry.html 分组逻辑在 node 下执行失败：{r.stderr[:300]}")
+    d = json.loads(r.stdout.strip().splitlines()[-1])
+
+    # 到期日解析：纯日期 / 带中文后缀 / 斜杠格式都要能读出年月日
+    assert_eq(d["plain"], "2026-12-02", "标准 expiry_date 应解析为 2026-12-02")
+    assert_eq(d["suffix"], "2026-12-02", "带中文后缀的 expiry_date 应仍能取到日期")
+    assert_eq(d["short"], "2026-12-02", "斜杠格式日期应归一为 2026-12-02")
+    # 缺失 expiry_date 时按生产日期 + 保质期推算（规则与 scripts/shop.py 一致）
+    assert_eq(d["byDays"], "2026-10-31", "30 天保质期应推算为 2026-10-31")
+    assert_eq(d["byMonth"], "2027-02-20", "6 个月保质期应推算为 2027-02-20")
+    assert_eq(d["byYear"], "2027-01-10", "1 年保质期应推算为 2027-01-10")
+    assert_eq(d["none"], None, "既无到期日也无生产日期时不生成提醒")
+    assert_eq(d["left"], 7, "剩余天数应按整天计算")
+    assert_eq(d["labels"], ["已过期 10 天", "今天到期", "剩 3 天"], "倒计时文案不符")
+    # 排序：即将到期/一个月以上由近到远，已过期由「刚过期」到「过期最久」
+    assert_eq(d["soon"], [2, 1, 8], "即将到期应按剩余天数升序，且含第 30 天")
+    assert_eq(d["later"], [7, 4, 3], "一个月以上应按到期时间升序")
+    assert_eq(d["overdue"], [5, 6], "已过期应按过期时间由近到远")
+    assert_eq(d["counts"], [3, 3, 2], "三段数量不符")
+    # 0.6.28：勾「吃完了」即移出提醒列表，只留在底部折叠区（可撤销）
+    assert_eq(d["splitLive"], [2, 4], "勾掉的不应再出现在提醒三段里")
+    assert_eq(d["splitEaten"], [1, 3], "已吃完的应单独成组，并按剩余天数升序")
+    assert_true('data-eat="${it.id}"' in html, "提醒行缺少「吃完了」勾选按钮")
+    assert_true("data-uneat" in html, "已吃完列表缺少撤销按钮")
+    assert_true("shoplog-expiry-done" in html, "勾选状态未持久化到 localStorage")
+    assert_true("data-toggle-done" in html, "已吃完分组缺少展开/收起")
+
+
 @case("更新：评分与评价可改写且互不覆盖（含半星 / 0 分未评分）")
 def t_update_rating_review(s):
     """0.6.22 用户反馈「网页编辑改不了评分星级和评价」——
