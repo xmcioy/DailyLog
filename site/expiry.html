@@ -61,9 +61,11 @@ body{margin:0;background:var(--bg);color:var(--text);
 .section.soon .box{border-color:var(--warn)}
 .section.later .box{border-color:var(--accent)}
 .section.overdue .box{background:var(--bad);border-color:var(--bad)}
-.nm{flex:1 1 auto;min-width:0;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
-  color:inherit;text-decoration:none}
-.section.overdue .nm{color:var(--muted);text-decoration:line-through;text-decoration-color:rgba(229,72,77,.5)}
+.nm{flex:1 1 auto;min-width:0;color:inherit;text-decoration:none;display:block}
+.nm-t{display:block;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sub{display:block;font-size:11px;color:var(--muted);margin-top:2px;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.section.overdue .nm-t{color:var(--muted);text-decoration:line-through;text-decoration-color:rgba(229,72,77,.5)}
 .flv{font-size:12px;color:var(--muted);margin-left:6px;text-decoration:none}
 .badge{flex:0 0 auto;font-size:12px;border-radius:999px;padding:3px 10px;white-space:nowrap;
   background:var(--panel2);color:var(--muted);border:1px solid var(--line)}
@@ -71,9 +73,9 @@ body{margin:0;background:var(--bg);color:var(--text);
 .section.later .badge{color:var(--accent);border-color:rgba(91,108,255,.35);background:rgba(91,108,255,.08)}
 .section.overdue .badge{color:var(--bad);border-color:rgba(229,72,77,.4);background:rgba(229,72,77,.1)}
 .empty{padding:22px 16px;text-align:center;color:var(--muted);font-size:13px}
-/* 已吃完（不再提醒）：默认折叠，展开后显示绿色对勾与撤销 */
+/* 已用完（不再提醒）：默认折叠，展开后显示绿色对勾与撤销 */
 .section.done .box{background:var(--good);border-color:var(--good)}
-.section.done .nm{color:var(--muted);text-decoration:line-through;text-decoration-color:rgba(34,160,107,.45)}
+.section.done .nm-t{color:var(--muted);text-decoration:line-through;text-decoration-color:rgba(34,160,107,.45)}
 .collapse-head{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;
   background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);
   padding:13px 16px;font-size:13px;color:var(--muted);cursor:pointer;font-family:inherit}
@@ -86,6 +88,10 @@ body{margin:0;background:var(--bg);color:var(--text);
 .undo:hover{text-decoration:underline}
 .tip{margin-top:18px;font-size:12px;color:var(--muted);padding:0 4px;line-height:1.7}
 .loading{padding:40px 0;text-align:center;color:var(--muted);font-size:13px}
+.toast{position:fixed;left:50%;bottom:26px;transform:translateX(-50%);max-width:86vw;
+  background:rgba(29,36,51,.94);color:#fff;font-size:12px;padding:9px 16px;border-radius:999px;
+  opacity:0;transition:opacity .2s;pointer-events:none;z-index:9;text-align:center}
+.toast.show{opacity:1}
 </style>
 </head>
 <body>
@@ -93,7 +99,7 @@ body{margin:0;background:var(--bg);color:var(--text);
 <div class="hero">
   <div class="wrap">
     <h1>⏰ 保质期提醒</h1>
-    <p>按到期时间排列 · 点击品名跳转到购物记录详情</p>
+    <p>按到期时间排列 · 每行标明是哪一批（购入日期）· 点击品名跳转到购物记录详情</p>
     <div class="hero-actions">
       <a class="btn" href="/index.html">← 返回购物记录</a>
       <button class="btn" id="themeBtn">🌙 深色模式</button>
@@ -106,6 +112,7 @@ body{margin:0;background:var(--bg);color:var(--text);
   <div id="content"><div class="loading">加载中…</div></div>
   <div class="tip" id="tip"></div>
 </div>
+<div class="toast" id="toast"></div>
 
 <script>
 /* 深色模式：与 index.html 共用 shoplog-theme */
@@ -160,47 +167,123 @@ function fmtDate(d){
   const p = n => String(n).padStart(2,"0");
   return d.getFullYear()+"-"+p(d.getMonth()+1)+"-"+p(d.getDate());
 }
+/* 日期字符串（YYYY-MM-DD 或 ISO 时间戳）→ YYYY-MM-DD，解析不了就原样截前 10 位 */
+function fmtDay(s){
+  const d = parseDate(s);
+  return d ? fmtDate(d) : String(s||"").slice(0,10);
+}
 function label(left){
   if(left < 0) return "已过期 "+Math.abs(left)+" 天";
   if(left === 0) return "今天到期";
   return "剩 "+left+" 天";
 }
 
-/* 「吃完了」状态记在本机 localStorage：勾上即从提醒列表移除，不写数据库也不算改动记录 */
-const DONE_KEY = "shoplog-expiry-done";
-let DONE = loadDone();
-let SHOW_DONE = false;
+/* ------------------------------------------------------------------
+   用完状态：后端持久化（items.consumed_at），不再记本机 localStorage。
+   items 一行 = 一个购买批次（一次购买一条记录），所以到期日与用完状态都按批次走，
+   splitRows 只负责把「已用完」的从三段提醒里摘出来，纯函数、可单测。
+   ------------------------------------------------------------------ */
 let ALL_ITEMS = [];
+let SHOW_DONE = false;
+const BUSY = {};
 
-function loadDone(){
-  try{
-    const o = JSON.parse(localStorage.getItem(DONE_KEY)||"{}");
-    return (o && typeof o==="object") ? o : {};
-  }catch(e){ return {}; }
-}
-function saveDone(){
-  try{ localStorage.setItem(DONE_KEY, JSON.stringify(DONE)); }catch(e){}
-}
-function toggleDone(rawId){
-  const k = String(rawId);
-  if(DONE[k]) delete DONE[k]; else DONE[k] = Date.now();
-  saveDone();
-  render(ALL_ITEMS);
-}
-/* 把「已吃完」的从提醒三段里摘掉，剩下的才继续提醒 */
-function splitRows(rows, done){
+function splitRows(rows){
   const live = [], eaten = [];
-  rows.forEach(r=>{ (done[String(r.it.id)] ? eaten : live).push(r); });
-  eaten.sort((a,b)=> a.left-b.left || String(a.it.name).localeCompare(String(b.it.name)));
+  // 判定条件内联写死：splitRows 要能被单测单独抽出来跑，不能依赖外部函数
+  rows.forEach(r=>{ ((r.it && r.it.consumed_at) ? eaten : live).push(r); });
+  // 已用完：最近标记的在前，同一天按剩余天数
+  eaten.sort((a,b)=> String(b.it.consumed_at||"").localeCompare(String(a.it.consumed_at||"")) || a.left-b.left);
   return {live, eaten};
+}
+
+/* 批次标识：哪一次买的。同一商品买多次 = 多条记录多个批次，各自有购买日期与到期日 */
+function batchText(it){
+  const d = it.purchase_date ? fmtDay(it.purchase_date) : "";
+  const n = Number(it.purchase_count || 0);
+  if(n > 1) return (d ? `共 ${n} 次 · 最近 ${d} 购入` : `共 ${n} 次购买`);
+  return d ? `${d} 购入` : "购买日期未记录";
+}
+
+function toast(msg){
+  const el = document.getElementById("toast");
+  el.textContent = msg;
+  el.classList.add("show");
+  clearTimeout(toast._t);
+  toast._t = setTimeout(()=>el.classList.remove("show"), 2400);
+}
+
+/* 0.6.29 一次性迁移：0.6.28 把勾选存在本机 localStorage（shoplog-expiry-done），
+   升级后状态改由服务端 items.consumed_at 承载。这里把旧勾选补传上去再清掉本机 key，
+   避免老用户升级后「已经吃完的」又冒出来提醒。只在存在旧数据时执行一次。 */
+function postConsume(id, consumed){
+  return fetch("/api/consume", {
+    method:"POST",
+    credentials:"same-origin",
+    headers:{"Content-Type":"application/json"},
+    body: JSON.stringify({id: Number(id), consumed: !!consumed})
+  }).then(r=> r.status===401 ? null : r.json()).catch(()=>null);
+}
+
+function migrateLocalDone(){
+  let old = null;
+  try { old = JSON.parse(localStorage.getItem("shoplog-expiry-done") || "null"); } catch(e){ old = null; }
+  if(!old || typeof old !== "object") return Promise.resolve();
+  const ids = Object.keys(old);
+  if(!ids.length){ localStorage.removeItem("shoplog-expiry-done"); return Promise.resolve(); }
+  toast("正在把本机旧的勾选同步到服务器…");
+  return Promise.all(ids.map(id=>postConsume(id, true))).then(res=>{
+    res.forEach((d, i)=>{
+      if(d && d.ok){
+        const it = ALL_ITEMS.find(x=>String(x.id)===String(ids[i]));
+        if(it) it.consumed_at = d.consumed_at || null;
+      }
+    });
+    localStorage.removeItem("shoplog-expiry-done");
+    render(ALL_ITEMS);
+    toast(`本机旧勾选已同步 ${res.filter(x=>x&&x.ok).length}/${ids.length} 条到服务器`);
+  });
+}
+
+/* 勾选/撤销：先本地乐观更新（点了立刻有反馈），再落库；失败回滚并提示 */
+function setConsumed(id, consumed){
+  const key = String(id);
+  const it = ALL_ITEMS.find(x=>String(x.id)===key);
+  if(!it || BUSY[key]) return;
+  BUSY[key] = true;
+  const prev = it.consumed_at;
+  it.consumed_at = consumed ? new Date().toISOString().slice(0,19) : null;
+  render(ALL_ITEMS);
+  fetch("/api/consume", {
+    method:"POST",
+    credentials:"same-origin",
+    headers:{"Content-Type":"application/json"},
+    body: JSON.stringify({id: Number(id), consumed: !!consumed})
+  }).then(r=>{
+    if(r.status===401){ location.href="/login.html"; return null; }
+    return r.json();
+  }).then(d=>{
+    if(!d) return;
+    if(!d.ok) throw new Error(d.error || "保存失败");
+    it.consumed_at = d.consumed_at || null;
+    render(ALL_ITEMS);
+    toast(consumed ? "已标记用完，不再提醒（已同步到服务器）" : "已撤销，重新加入提醒");
+  }).catch(e=>{
+    it.consumed_at = prev;
+    render(ALL_ITEMS);
+    toast("没保存成功：" + (e && e.message ? e.message : "网络异常"));
+  }).finally(()=>{ delete BUSY[key]; });
 }
 
 function rowHTML(r){
   const it = r.it;
   const flv = it.flavor_name ? `<span class="flv">${esc(it.flavor_name)}</span>` : "";
+  const sub = `${batchText(it)} · 到期 ${fmtDate(r.exp)}`;
   return `<div class="todo">
-    <button class="box" data-eat="${it.id}" title="吃完了 · 移出提醒">${r.left<0?"✓":""}</button>
-    <a class="nm" href="/index.html#item-${it.id}" title="到期日 ${fmtDate(r.exp)} · ${label(r.left)}">${esc(it.name)}${flv}</a>
+    <button class="box" data-eat="${it.id}" title="吃完了/用完了 · 移出提醒">${r.left<0?"✓":""}</button>
+    <a class="nm" href="/index.html#item-${it.id}" title="${esc(sub)} · ${label(r.left)}">
+      <span class="nm-t">${esc(it.name)}${flv}</span>
+      <span class="sub">${esc(sub)}</span>
+    </a>
     <span class="badge">${label(r.left)}</span>
   </div>`;
 }
@@ -208,10 +291,14 @@ function rowHTML(r){
 function eatenRowHTML(r){
   const it = r.it;
   const flv = it.flavor_name ? `<span class="flv">${esc(it.flavor_name)}</span>` : "";
+  const sub = `${batchText(it)} · 到期 ${fmtDate(r.exp)}` +
+    (it.consumed_at ? ` · 用完于 ${fmtDay(it.consumed_at)}` : "");
   return `<div class="todo">
     <span class="box">✓</span>
-    <a class="nm" href="/index.html#item-${it.id}" title="到期日 ${fmtDate(r.exp)}">${esc(it.name)}${flv}</a>
-    <span class="badge">${fmtDate(r.exp)}</span>
+    <a class="nm" href="/index.html#item-${it.id}" title="${esc(sub)}">
+      <span class="nm-t">${esc(it.name)}${flv}</span>
+      <span class="sub">${esc(sub)}</span>
+    </a>
     <button class="undo" data-uneat="${it.id}">撤销</button>
   </div>`;
 }
@@ -219,7 +306,7 @@ function eatenRowHTML(r){
 function eatenHTML(rows){
   if(!rows.length) return "";
   const head = `<button class="collapse-head" data-toggle-done>
-      <span style="color:inherit">${SHOW_DONE?"▾":"▸"} 已吃完 · <b>${rows.length}</b> 件不再提醒</span>
+      <span style="color:inherit">${SHOW_DONE?"▾":"▸"} 已用完 · <b>${rows.length}</b> 件不再提醒</span>
       <span>${SHOW_DONE?"收起":"展开"}</span>
     </button>`;
   return `<div class="section done">${head}${
@@ -254,8 +341,8 @@ function render(items){
     rows.push({it, exp, left: daysLeft(exp)});
   });
 
-  // 勾了「吃完了」的直接从提醒里摘出去，只留在底部折叠区
-  const {live, eaten} = splitRows(rows, DONE);
+  // 已用完的直接从提醒里摘出去，只留在底部折叠区
+  const {live, eaten} = splitRows(rows);
   const {soon, later, overdue} = classify(live);
 
   document.getElementById("summary").innerHTML =
@@ -272,7 +359,7 @@ function render(items){
   let html = sections + doneBlock;
   if(!sections){
     html = (eaten.length
-      ? `<div class="panel"><div class="empty">提醒已清空：${eaten.length} 件已勾选「吃完了」，可在下方折叠区撤销 🎉</div></div>`
+      ? `<div class="panel"><div class="empty">提醒已清空：${eaten.length} 件已标记「吃完了/用完了」，可在下方折叠区撤销 🎉</div></div>`
       : `<div class="panel"><div class="empty">没有带到期日期的记录 🎉</div></div>`) + doneBlock;
   }
   document.getElementById("content").innerHTML = html;
@@ -280,18 +367,18 @@ function render(items){
   const noExp = ALL_ITEMS.length - rows.length;
   document.getElementById("tip").innerHTML =
     `共 ${ALL_ITEMS.length} 件记录，其中 ${rows.length} 件有到期日期` +
-    (eaten.length ? `（${eaten.length} 件已吃完、不再提醒）` : "") +
+    (eaten.length ? `（${eaten.length} 件已用完、不再提醒）` : "") +
     (noExp>0 ? `，${noExp} 件缺少到期日期与保鲜期信息（未纳入提醒）` : "") +
-    `。到期日期取自记录字段 expiry_date，缺失时用「生产日期 + 保质期」推算。` +
-    `点左侧圆点标记「吃完了」即移出提醒，状态只记在本机浏览器（不修改记录本身）。`;
+    `。每条记录就是一次购买批次：行内「购入日期」标明是哪一批，到期日取该批次的 expiry_date，` +
+    `缺失时用「生产日期 + 保质期」推算。勾选「吃完了/用完了」会保存到服务器，换设备登录状态一致。`;
 }
 
 /* 勾选 / 撤销 / 展开收起：统一在容器上做事件委托 */
 document.getElementById("content").addEventListener("click", e=>{
   const eat = e.target.closest("[data-eat]");
-  if(eat){ e.preventDefault(); toggleDone(eat.dataset.eat); return; }
+  if(eat){ e.preventDefault(); setConsumed(eat.dataset.eat, true); return; }
   const un = e.target.closest("[data-uneat]");
-  if(un){ e.preventDefault(); toggleDone(un.dataset.uneat); return; }
+  if(un){ e.preventDefault(); setConsumed(un.dataset.uneat, false); return; }
   if(e.target.closest("[data-toggle-done]")){
     e.preventDefault();
     SHOW_DONE = !SHOW_DONE;
@@ -312,6 +399,7 @@ fetch("/api/items",{headers:{"Accept":"application/json"},credentials:"same-orig
       return;
     }
     render((d.items||[]).map(x=>({...x, images:x.images||[], tags:x.tags||[]})));
+    return migrateLocalDone();
   })
   .catch(e=>{
     document.getElementById("content").innerHTML = `<div class="panel"><div class="empty">加载失败：${esc(e.message)}</div></div>`;

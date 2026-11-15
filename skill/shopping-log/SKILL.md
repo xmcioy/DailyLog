@@ -119,6 +119,7 @@ flavors:
 produced_date: <生产日期>
 expiry_date: <到期日>
 shelf_life: <保质期>
+# consumed_at 由「保质期提醒页」勾选「吃完了/用完了」时自动写入（NULL=未用完），录入时不要手填/覆盖
 storage_condition: <贮存条件>
 manufacturer: <生产商 名称/地址/电话>
 entrusting_party: <委托方 名称/地址>

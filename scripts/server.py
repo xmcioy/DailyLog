@@ -187,6 +187,7 @@ def ensure_schema():
         ("health_reason", "TEXT"),
         ("visibility", "VARCHAR(16) DEFAULT 'public'"),
         ("share_note", "TEXT"),
+        ("consumed_at", "TEXT"),
     ])
     conn.commit()
     # 第二步：执行权威建表语句（幂等）
@@ -229,6 +230,9 @@ def ensure_schema():
         conn.execute("ALTER TABLE items ADD COLUMN visibility VARCHAR(16) DEFAULT 'public'")
     if "share_note" not in icols:
         conn.execute("ALTER TABLE items ADD COLUMN share_note TEXT")
+    if "consumed_at" not in icols:
+        # 保质期提醒页「吃完了/用完了」的持久化状态：旧库补列，未用完为 NULL
+        conn.execute("ALTER TABLE items ADD COLUMN consumed_at TEXT")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_items_vis ON items(visibility)")
     # 购买记录拆表（0.6.0）：一次购买一行。旧库里每条 item 视为「买过一次」，
     # 把购买字段原样回填成首条 purchases，之后每次复购只新增 purchase 行。
@@ -1461,6 +1465,8 @@ class Handler(BaseHTTPRequestHandler):
             self._handle_add()
         elif path == "/api/update":
             self._handle_update()
+        elif path == "/api/consume":
+            self._handle_consume()
         elif path == "/api/delete":
             self._handle_delete()
         elif path == "/api/sync-site":
@@ -1643,6 +1649,42 @@ class Handler(BaseHTTPRequestHandler):
                          "health_score": hs_row["health_score"] if hs_row else None,
                          "health_level": hs_row["health_level"] if hs_row else None,
                          "site": refresh_site()})
+
+    # ---- 保质期提醒：勾选「吃完了/用完了」（后端持久化，多端一致） ----
+    @require_user
+    def _handle_consume(self, user):
+        """标记 / 取消标记某条记录「已用完」。
+
+        语义：items 一行 = 一个购买批次（现有录入方式就是一次购买一条记录，各自带自己的
+        保质期与到期日），所以「用完」状态也落在这一行上——提醒页按批次展示、按批次勾选。
+        consumed_at 为 NULL 表示还没用完，非 NULL 是标记时间（ISO 秒级）。
+        该状态属于服务端数据，同一账号在任何设备/浏览器上看到的提醒列表一致，
+        取代 0.6.28 只记在本机 localStorage 的做法。
+        """
+        body = self._read_json() or {}
+        try:
+            item_id = int(body.get("id") or 0)
+        except (TypeError, ValueError):
+            item_id = 0
+        if item_id <= 0:
+            return self._send(400, {"ok": False, "error": "缺少 id"})
+        consumed = body.get("consumed")
+        consumed = True if consumed is None else bool(consumed)
+        conn = connect()
+        try:
+            row = conn.execute("SELECT id FROM items WHERE id=? AND user_id=?",
+                               (item_id, user["id"])).fetchone()
+            if not row:
+                return self._send(403, {"ok": False, "error": "记录不存在或无权限"})
+            ts = None
+            if consumed:
+                ts = __import__("datetime").datetime.now().isoformat(timespec="seconds")
+            conn.execute("UPDATE items SET consumed_at=? WHERE id=? AND user_id=?",
+                         (ts, item_id, user["id"]))
+            conn.commit()
+        finally:
+            conn.close()
+        self._send(200, {"ok": True, "id": item_id, "consumed": consumed, "consumed_at": ts})
 
     @require_user
     def _handle_update(self, user):

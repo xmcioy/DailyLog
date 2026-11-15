@@ -47,6 +47,9 @@ CREATE TABLE IF NOT EXISTS items (
     shelf_life    TEXT,
     produced_date TEXT,
     expiry_date   TEXT,
+    -- 用完/吃完时间（ISO 时间戳，NULL 表示还没用完）。保质期提醒页勾选「吃完了/用完了」后
+    -- 写这里，属于后端持久化状态：换个浏览器/手机登录看到的提醒列表一致，不再是本机 localStorage。
+    consumed_at   TEXT,
     review        TEXT,
     tags          TEXT,
     repurchase    TEXT,

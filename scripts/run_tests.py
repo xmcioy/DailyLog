@@ -1081,7 +1081,8 @@ def t_expiry_buckets(s):
     """site/expiry.html：顶部即将到期 / 中间一个月以上 / 底部已过期。
     到期日优先取 expiry_date（可能带「（生产日期+保质期推算）」这类中文后缀），
     缺失时按 produced_date + shelf_life（天/个月/年）推算，两者都没有的记录不纳入提醒。
-    勾选「吃完了」的条目不写库，只在本机 localStorage 记忆，并从提醒三段中移除。"""
+    0.6.29：勾选「吃完了/用完了」改为后端持久化（items.consumed_at），
+    splitRows 只按 consumed_at 分流，不再读本机 localStorage。"""
     html = (ROOT / "site" / "expiry.html").read_text(encoding="utf-8")
     index = (ROOT / "site" / "index.html").read_text(encoding="utf-8")
     assert_true('href="/expiry.html"' in index, "index.html 缺少保质期提醒入口")
@@ -1124,12 +1125,12 @@ def t_expiry_buckets(s):
     const exp = o => { const d = expiryOf(o); return d ? fmtDate(d) : null; };
 
     // 三段分组：左边界 30 天仍算「即将到期」，31 天进「一个月以上」，负数进「已过期」
-    const mk = (id, left) => ({ it: { id, name: "n" + id }, left });
+    const mk = (id, left, consumed) => ({ it: { id, name: "n" + id, consumed_at: consumed || null }, left });
     const c = classify([mk(1,5), mk(2,0), mk(3,45), mk(4,40), mk(5,-1), mk(6,-10), mk(7,31), mk(8,30)]);
     const ids = arr => arr.map(r => r.it.id);
 
-    // 勾选「吃完了」的从提醒三段里摘掉，其余保持原排序
-    const sp = splitRows([mk(1,5), mk(2,-1), mk(3,45), mk(4,40)], { "3": 1, "1": 1 });
+    // 标了「用完」的（consumed_at 非空）从提醒三段里摘掉，其余保持原排序
+    const sp = splitRows([mk(1, 5, "2026-11-10T09:00:00"), mk(2, -1), mk(3, 45, "2026-11-12T20:00:00"), mk(4, 40)]);
 
     console.log(JSON.stringify({
       plain:   exp({expiry_date:"2026-12-02"}),
@@ -1168,12 +1169,66 @@ def t_expiry_buckets(s):
     assert_eq(d["overdue"], [5, 6], "已过期应按过期时间由近到远")
     assert_eq(d["counts"], [3, 3, 2], "三段数量不符")
     # 0.6.28：勾「吃完了」即移出提醒列表，只留在底部折叠区（可撤销）
-    assert_eq(d["splitLive"], [2, 4], "勾掉的不应再出现在提醒三段里")
-    assert_eq(d["splitEaten"], [1, 3], "已吃完的应单独成组，并按剩余天数升序")
-    assert_true('data-eat="${it.id}"' in html, "提醒行缺少「吃完了」勾选按钮")
-    assert_true("data-uneat" in html, "已吃完列表缺少撤销按钮")
-    assert_true("shoplog-expiry-done" in html, "勾选状态未持久化到 localStorage")
-    assert_true("data-toggle-done" in html, "已吃完分组缺少展开/收起")
+    assert_eq(d["splitLive"], [2, 4], "标了用完的不应再出现在提醒三段里")
+    assert_eq(d["splitEaten"], [3, 1], "已用完的应单独成组，且最近标记的排在前面")
+    assert_true('data-eat="${it.id}"' in html, "提醒行缺少「吃完了/用完了」勾选按钮")
+    assert_true("data-uneat" in html, "已用完列表缺少撤销按钮")
+    # 0.6.29：状态改由后端承载，本机 key 只用于一次性迁移旧数据
+    assert_true('localStorage.setItem("shoplog-expiry-done"' not in html, "不应再把勾选写进本机 localStorage")
+    assert_true("migrateLocalDone" in html, "缺少 0.6.28 本机旧勾选的一次性迁移")
+    assert_true('localStorage.removeItem("shoplog-expiry-done")' in html, "旧勾选迁移后应清掉本机 key")
+    assert_true('"/api/consume"' in html, "勾选后未调用后端 /api/consume 落库")
+    assert_true("consumed_at" in html, "expiry.html 未按 consumed_at 判定用完状态")
+    assert_true("吃完了/用完了" in html, "文案应覆盖日用品，写成「吃完了/用完了」")
+    assert_true("购入" in html, "提醒行应标明购买批次（购入日期）")
+    assert_true("batchText" in html and "purchase_date" in html, "缺少批次（哪次买的）展示")
+    assert_true("到期 " in html, "提醒行应同时展示批次到期日")
+    assert_true("data-toggle-done" in html, "已用完分组缺少展开/收起")
+
+
+@case("保质期提醒：勾选「吃完了/用完了」落库多端一致（/api/consume）")
+def t_consume_persist(s):
+    """0.6.29：已完成状态从本机 localStorage 改为后端字段 items.consumed_at。
+    要求：① 勾选后 /api/items 能读到 consumed_at（换设备/换浏览器一致）；
+    ② 撤销把它清回 NULL 并重新进提醒；③ 不能改别人的记录；④ 缺 id 报 400。"""
+    a = s.make_user("uc", "Uc@123456")
+    b = s.make_user("ud", "Ud@123456")
+    code, d = s.post("/api/add", {"name": "酸奶", "price": 9.9, "category": "食品",
+                                  "purchase_date": "2026-11-01", "expiry_date": "2026-11-20"}, a)
+    assert_eq(code, 200, "新增应成功")
+    iid = d["id"]
+
+    def consumed_of(token):
+        items = s.get("/api/items", token)[1]["items"]
+        row = [it for it in items if it["id"] == iid]
+        assert_true(bool(row), "记录应存在")
+        return row[0].get("consumed_at")
+
+    assert_true(not consumed_of(a), "新记录 consumed_at 应为空")
+
+    code, d = s.post("/api/consume", {"id": iid, "consumed": True}, a)
+    assert_eq(code, 200, "勾选应成功")
+    assert_true(d.get("consumed_at"), "接口应回传标记时间")
+    stamp = consumed_of(a)
+    assert_true(bool(stamp), "勾选后 consumed_at 应落库并被 /api/items 读到")
+    assert_true("T" in stamp, "consumed_at 应为 ISO 时间戳")
+
+    # 撤销：清回 NULL，重新进提醒
+    code, d = s.post("/api/consume", {"id": iid, "consumed": False}, a)
+    assert_eq(code, 200, "撤销应成功")
+    assert_true(consumed_of(a) is None, "撤销后 consumed_at 应清空")
+
+    # 越权：B 不能标记 A 的记录
+    code, d = s.post("/api/consume", {"id": iid, "consumed": True}, b)
+    assert_eq(code, 403, "不能改别人的记录")
+    assert_true(consumed_of(a) is None, "越权请求不应改动数据")
+
+    # 参数缺失
+    code, d = s.post("/api/consume", {"consumed": True}, a)
+    assert_eq(code, 400, "缺 id 应报 400")
+    # 未登录
+    code, d = s.post("/api/consume", {"id": iid, "consumed": True})
+    assert_true(code in (401, 403), "未登录不应放行")
 
 
 @case("更新：评分与评价可改写且互不覆盖（含半星 / 0 分未评分）")
