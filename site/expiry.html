@@ -322,8 +322,8 @@ function sectionHTML(cls, title, note, rows){
   </div>`;
 }
 
-/* 三段分组：即将到期（0-30 天）→ 一个月以上 → 已过期；
-   即将到期/一个月以上按到期时间从近到远，已过期按过期时间从近到远（刚过期在前） */
+/* 三段分组（展示顺序：已过期 → 即将到期（0-30 天）→ 一个月以上），
+   已过期按过期时间从近到远（刚过期在前），即将到期/一个月以上按剩余天数从少到多 */
 function classify(rows){
   return {
     soon:    rows.filter(r=>r.left>=0 && r.left<=30).sort((a,b)=>a.left-b.left || String(a.it.name).localeCompare(String(b.it.name))),
@@ -346,14 +346,15 @@ function render(items){
   const {soon, later, overdue} = classify(live);
 
   document.getElementById("summary").innerHTML =
-    `<div class="stat warn"><b>${soon.length}</b><span>即将到期（30 天内）</span></div>
-     <div class="stat good"><b>${later.length}</b><span>一个月以上</span></div>
-     <div class="stat bad"><b>${overdue.length}</b><span>已过期</span></div>`;
+    `<div class="stat bad"><b>${overdue.length}</b><span>已过期</span></div>
+     <div class="stat warn"><b>${soon.length}</b><span>即将到期（30 天内）</span></div>
+     <div class="stat good"><b>${later.length}</b><span>一个月以上</span></div>`;
 
+  /* 已过期的排最上面：先看已经过期的，再看即将到期的 */
   const sections =
+    sectionHTML("overdue", "⚠️ 已过期", "按过期时间从近到远", overdue) +
     sectionHTML("soon", "🔥 即将到保质期", "按剩余天数从少到多", soon) +
-    sectionHTML("later", "🗓 一个月以上", "按到期时间从近到远", later) +
-    sectionHTML("overdue", "⚠️ 已过期", "按过期时间从近到远", overdue);
+    sectionHTML("later", "🗓 一个月以上", "按到期时间从近到远", later);
 
   const doneBlock = eatenHTML(eaten);
   let html = sections + doneBlock;
