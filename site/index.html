@@ -496,13 +496,13 @@ button.sm{padding:6px 12px;font-size:12px;border-radius:8px}
       </div>
 
       <div class="st-sec">
-        <h4>API Token</h4>
-        <p class="st-hint">供 CLI / skill / API 客户端使用。重置后旧 Token 立即失效，需要重新配置。</p>
-        <div class="tok-label">当前 Token（仅本人可见，点「复制」整段带走）</div>
+        <h4>API Key</h4>
+        <p class="st-hint">供 MCP / CLI / skill / API 客户端使用。<b>登录、改密码都不会改变它</b>，只有点「重置 API Key」才会换新（换新后旧 Key 立即失效，需要重新配置）。</p>
+        <div class="tok-label">我的 API Key（仅本人可见，点「复制」整段带走）</div>
         <code class="token-box" id="sTokenShow">-</code>
         <div class="btn-row">
           <button class="ghost sm" type="button" id="tokenCopyBtn">复制</button>
-          <button class="ghost sm" type="button" id="tokenResetBtn">重置 Token</button>
+          <button class="ghost sm" type="button" id="tokenResetBtn">重置 API Key</button>
         </div>
         <div class="st-msg" id="tokenMsg"></div>
       </div>
@@ -959,7 +959,7 @@ function api(path, opts={}){
   return fetch("/api"+path, Object.assign({headers:{"Content-Type":"application/json"}}, opts))
     .then(r=>r.json());
 }
-let ME_ID=null, ME_IS_ADMIN=false, ME_TOKEN="";
+let ME_ID=null, ME_IS_ADMIN=false, ME_APIKEY="";
 function loadMe(){
   return api("/me").then(d=>{
     if(d.ok){ ME_ID=d.id; ME_IS_ADMIN=!!d.is_admin; }
@@ -1378,15 +1378,15 @@ function openSettings(){
     document.getElementById("sUsername").textContent=me.username||"-";
     document.getElementById("sRole").textContent=me.is_admin?"管理员":"普通用户";
     document.getElementById("sCreated").textContent=me.created_at||"-";
-    // Token 展示：优先用 /api/settings 返回的明文（本人可见）
+    // API Key 展示：优先用 /api/settings 返回的明文（本人可见）
     api("/settings").then(d=>{
       if(d.ok){
         const s=d.system||{}, u=d.user||{};
-        // 本人可见明文；只有拿不到时才回退到脱敏（历史行为是永远脱敏，导致复制出来是星号）
-        ME_TOKEN=u.token||"";
+        // 本人可见明文；只有拿不到时才回退到脱敏
+        ME_APIKEY=u.apikey||"";
         const box=document.getElementById("sTokenShow");
-        box.textContent=ME_TOKEN||u.token_masked||"（无法读取，请点重置）";
-        box.classList.toggle("masked", !ME_TOKEN);
+        box.textContent=ME_APIKEY||u.apikey_masked||"（无法读取，请点重置）";
+        box.classList.toggle("masked", !ME_APIKEY);
         document.getElementById("sAllowReg").checked=(String(s.allow_register)==="1");
       }
       if(me.is_admin){
@@ -1400,12 +1400,12 @@ function openSettings(){
     });
   });
 }
-/* ---- Token ---- */
+/* ---- API Key ---- */
 function copyToken(){
   // 从变量取，不从 DOM 取：DOM 里可能是脱敏文本或带换行
-  const t=ME_TOKEN||"";
+  const t=ME_APIKEY||"";
   const msg=document.getElementById("tokenMsg");
-  if(!t){ msg.textContent="读不到 Token，请关掉设置重开一次"; msg.style.color="var(--bad)"; return; }
+  if(!t){ msg.textContent="读不到 API Key，请关掉设置重开一次"; msg.style.color="var(--bad)"; return; }
   const done=()=>{ msg.textContent="已复制到剪贴板 ✓"; msg.style.color="var(--good)"; };
   if(navigator.clipboard && navigator.clipboard.writeText){
     navigator.clipboard.writeText(t).then(done).catch(()=>{
@@ -1421,13 +1421,13 @@ function copyToken(){
 }
 function resetToken(){
   const msg=document.getElementById("tokenMsg");
-  if(!confirm("重置后旧 Token 立即失效，CLI / skill 需重新配置。继续吗？")) return;
+  if(!confirm("重置后旧 API Key 立即失效，MCP / CLI / skill 需重新配置。继续吗？")) return;
   api("/token",{method:"POST",body:"{}"}).then(d=>{
     if(d.ok){
-      ME_TOKEN=d.token||"";
+      ME_APIKEY=d.apikey||"";
       const box=document.getElementById("sTokenShow");
-      box.textContent=ME_TOKEN; box.classList.remove("masked");
-      msg.textContent="已重置 ✓ 新 Token 已生效，CLI / skill 需更新配置"; msg.style.color="var(--good)";
+      box.textContent=ME_APIKEY; box.classList.remove("masked");
+      msg.textContent="已重置 ✓ 新 API Key 已生效，MCP / CLI / skill 需更新配置"; msg.style.color="var(--good)";
     } else {
       msg.textContent=d.error||"重置失败"; msg.style.color="var(--bad)";
     }

@@ -179,6 +179,7 @@ def ensure_schema():
     _add_missing_columns(conn, "users", [
         ("is_active", "INTEGER DEFAULT 1"),
         ("deleted_at", "VARCHAR(32)"),
+        ("apikey", "VARCHAR(64)"),
     ])
     _add_missing_columns(conn, "items", [
         ("user_id", "INTEGER"),
@@ -224,7 +225,17 @@ def ensure_schema():
         # 回收站：非空表示已软删除。数据全部保留，只是无法登录、不进公开广场。
         # 用 VARCHAR 而非 TEXT：MySQL 不允许 TEXT 列直接建索引。
         conn.execute("ALTER TABLE users ADD COLUMN deleted_at VARCHAR(32)")
+    # API Key（0.6.31）：与登录会话 token 彻底解耦的长期凭据，供 MCP / CLI / skill 使用。
+    # 背景：token 在每次 /api/login 时轮换（安全默认），静态 Bearer 客户端因此反复 401。
+    # apikey 只在用户主动「重置 API Key」时轮换，登录、改密都不动它。
+    if "apikey" not in ucols2:
+        conn.execute("ALTER TABLE users ADD COLUMN apikey VARCHAR(64)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_users_deleted ON users(deleted_at)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_users_apikey ON users(apikey)")
+    # 回填：老账号没有 apikey 时补一个（幂等，已有值不动）
+    for _u in conn.execute("SELECT id FROM users WHERE apikey IS NULL OR apikey=''").fetchall():
+        conn.execute("UPDATE users SET apikey=? WHERE id=?",
+                     (secrets.token_hex(TOKEN_BYTES), _u[0]))
     icols = {r[1] for r in conn.execute("PRAGMA table_info(items)")}
     if "visibility" not in icols:
         conn.execute("ALTER TABLE items ADD COLUMN visibility VARCHAR(16) DEFAULT 'public'")
@@ -348,7 +359,14 @@ def get_user(handler):
         return None
     conn = connect()
     try:
+        # 先按登录会话 token 查（网页 Cookie / 登录返回的 token）。
+        # 未命中再按长期 apikey 查（MCP / CLI / skill 的静态 Bearer）——
+        # apikey 不随登录轮换，MCP 因此不会再被重新登录踢下线。
         u = conn.execute("SELECT * FROM users WHERE token=?", (token,)).fetchone()
+        if not u:
+            u = conn.execute(
+                "SELECT * FROM users WHERE apikey=? AND apikey IS NOT NULL AND apikey<>''",
+                (token,)).fetchone()
     finally:
         conn.close()
     if not u:
@@ -1219,6 +1237,7 @@ class Handler(BaseHTTPRequestHandler):
             "is_admin": user["is_admin"],
             "is_active": user.get("is_active", 1) if user.get("is_active") is not None else 1,
             "token_masked": mask_key(user["token"]),
+            "apikey_masked": mask_key(user.get("apikey") or ""),
             "created_at": user["created_at"],
         })
 
@@ -1253,6 +1272,8 @@ class Handler(BaseHTTPRequestHandler):
         self._send(200, {"ok": True, "system": sys_, "user": {
             "token_masked": mask_key(user["token"]),
             "token": user["token"],
+            "apikey": user.get("apikey") or "",
+            "apikey_masked": mask_key(user.get("apikey") or ""),
         }})
 
     # ---- 公开广场：跨用户的公开记录（按商品名分组 + 分页） ----
@@ -1435,7 +1456,7 @@ class Handler(BaseHTTPRequestHandler):
             cond = "deleted_at IS NOT NULL" if only_bin else "deleted_at IS NULL"
             rows = conn.execute(
                 "SELECT id, username, display_name, is_admin, is_active, deleted_at, "
-                f"created_at, token FROM users WHERE {cond} ORDER BY id").fetchall()
+                f"created_at, token, apikey FROM users WHERE {cond} ORDER BY id").fetchall()
             n_items = {r[0]: r[1] for r in conn.execute(
                 "SELECT user_id, COUNT(*) FROM items GROUP BY user_id").fetchall()}
         finally:
@@ -1445,6 +1466,8 @@ class Handler(BaseHTTPRequestHandler):
             d = dict(r)
             d.pop("token", None)
             d["token_masked"] = mask_key(r["token"])
+            d.pop("apikey", None)
+            d["apikey_masked"] = mask_key(r["apikey"] or "")
             d["is_active"] = d.get("is_active") if d.get("is_active") is not None else 1
             d["item_count"] = n_items.get(d["id"], 0)
             users.append(d)
@@ -1518,15 +1541,16 @@ class Handler(BaseHTTPRequestHandler):
             if conn.execute("SELECT 1 FROM users WHERE username=?", (username,)).fetchone():
                 return self._send(409, {"ok": False, "error": "用户名已存在"})
             token = secrets.token_hex(TOKEN_BYTES)
+            apikey = secrets.token_hex(TOKEN_BYTES)
             cur = conn.execute(
-                "INSERT INTO users (username, password_hash, display_name, token, is_admin, created_at) "
-                "VALUES (?,?,?,?,0,datetime('now','localtime'))",
-                (username, hash_password(password), username, token, ),
+                "INSERT INTO users (username, password_hash, display_name, token, apikey, is_admin, created_at) "
+                "VALUES (?,?,?,?,?,0,datetime('now','localtime'))",
+                (username, hash_password(password), username, token, apikey, ),
             )
             conn.commit()
         finally:
             conn.close()
-        self._send(200, {"ok": True, "username": username, "token": token})
+        self._send(200, {"ok": True, "username": username, "token": token, "apikey": apikey})
 
     # ---- 登录 ----
     def _handle_login(self):
@@ -1545,7 +1569,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(401, {"ok": False, "error": "用户名或密码错误"})
         if not u.get("is_active", 1):
             return self._send(403, {"ok": False, "error": "账号已被停用，请联系管理员"})
-        # 0.1: 登录即轮换 token（旧 token 失效）
+        # 0.1: 登录即轮换会话 token（旧会话失效）；apikey 不参与，长期不动
         new_token = secrets.token_hex(TOKEN_BYTES)
         conn = connect()
         try:
@@ -1553,7 +1577,8 @@ class Handler(BaseHTTPRequestHandler):
             conn.commit()
         finally:
             conn.close()
-        self._send(200, {"ok": True, "username": u["username"], "token": new_token}, extra_headers={
+        self._send(200, {"ok": True, "username": u["username"], "token": new_token,
+                         "apikey": u.get("apikey") or ""}, extra_headers={
             "Set-Cookie": f"{COOKIE_NAME}={new_token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={COOKIE_MAX_AGE}",
         })
 
@@ -2262,17 +2287,20 @@ class Handler(BaseHTTPRequestHandler):
             "Set-Cookie": f"{COOKIE_NAME}={new_token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={COOKIE_MAX_AGE}",
         })
 
-    # ---- 重置自己的 API Token ----
+    # ---- 重置自己的 API Key（0.6.31：与会话 token 解耦后，这里是唯一轮换入口） ----
     @require_user
     def _handle_reset_token(self, user):
         new_token = secrets.token_hex(TOKEN_BYTES)
+        new_apikey = secrets.token_hex(TOKEN_BYTES)
         conn = connect()
         try:
-            conn.execute("UPDATE users SET token=? WHERE id=?", (new_token, user["id"]))
+            # 主动重置视为吊销：会话 token 与 apikey 一起换新
+            conn.execute("UPDATE users SET token=?, apikey=? WHERE id=?",
+                         (new_token, new_apikey, user["id"]))
             conn.commit()
         finally:
             conn.close()
-        self._send(200, {"ok": True, "token": new_token}, extra_headers={
+        self._send(200, {"ok": True, "token": new_token, "apikey": new_apikey}, extra_headers={
             "Set-Cookie": f"{COOKIE_NAME}={new_token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={COOKIE_MAX_AGE}",
         })
 

@@ -17,15 +17,16 @@ stdout 已经重定向到日志文件，没法再当 stdio 通道。所以只支
 
 如果客户端支持 HTTP 传输，可以完全不要这个文件，直接配：
   url:     http://127.0.0.1:8088/api/mcp
-  headers: {"Authorization": "Bearer <网页设置里的 API Token>"}
+  headers: {"Authorization": "Bearer <网页设置里的 API Key>"}
 
 环境变量
 --------
   SHOPLOG_API_URL    服务地址，默认 http://127.0.0.1:8088
-  SHOPLOG_API_TOKEN  用户 API Token（网页「设置」里复制），**必填**
+  SHOPLOG_APIKEY     用户 API Key（网页「设置 → API Key」里复制），**必填**
+                     （兼容旧名 SHOPLOG_API_TOKEN；apikey 不随网页登录轮换）
 
 自检：
-  SHOPLOG_API_TOKEN=xxx python3 scripts/mcp_server.py --selftest
+  SHOPLOG_APIKEY=xxx python3 scripts/mcp_server.py --selftest
 """
 
 import argparse
@@ -36,7 +37,8 @@ import urllib.error
 import urllib.request
 
 API_URL = (os.environ.get("SHOPLOG_API_URL") or "http://127.0.0.1:8088").rstrip("/")
-API_TOKEN = os.environ.get("SHOPLOG_API_TOKEN") or ""
+# 优先读新名 SHOPLOG_APIKEY；旧的 SHOPLOG_API_TOKEN 继续兼容，避免既有配置突然失效
+API_TOKEN = os.environ.get("SHOPLOG_APIKEY") or os.environ.get("SHOPLOG_API_TOKEN") or ""
 MCP_PATH = "/api/mcp"
 
 
@@ -44,7 +46,7 @@ def post(payload, timeout=180):
     """把一条 JSON-RPC 消息转发给服务进程。返回 (status, body_text)。"""
     if not API_TOKEN:
         raise RuntimeError(
-            "缺少 SHOPLOG_API_TOKEN。请在 MCP 配置里填网页「设置 → API Token」的值。"
+            "缺少 SHOPLOG_APIKEY。请在 MCP 配置里填网页「设置 → API Key」的值。"
         )
     data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(API_URL + MCP_PATH, data=data, method="POST")

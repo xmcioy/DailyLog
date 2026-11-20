@@ -9,13 +9,15 @@ CREATE TABLE IF NOT EXISTS users (
     username      VARCHAR(64) NOT NULL UNIQUE,
     password_hash VARCHAR(255) NOT NULL,
     display_name  VARCHAR(64),
-    token         VARCHAR(64) NOT NULL UNIQUE,
+    token         VARCHAR(64) NOT NULL UNIQUE,  -- 登录会话 token，每次登录轮换
+    apikey        VARCHAR(64),                  -- 长期 API Key（MCP/CLI/skill 用），登录/改密不变
     is_admin      INTEGER DEFAULT 0,
     is_active     INTEGER DEFAULT 1,          -- 1=启用，0=被管理员停用（停用后无法登录）
     deleted_at    VARCHAR(32),                -- 非空=已在回收站（软删除，数据保留，无法登录）
     created_at    TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_users_token ON users(token);
+CREATE INDEX IF NOT EXISTS idx_users_apikey ON users(apikey);
 CREATE INDEX IF NOT EXISTS idx_users_deleted ON users(deleted_at);
 
 -- 系统级设置（键值）

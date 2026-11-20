@@ -175,7 +175,7 @@ images: [<MCP 返回的图片路径>]
 
 | 现象 | 原因 | 处理 |
 |---|---|---|
-| MCP 401 / 鉴权失败 | token 轮换 | 查库 `SELECT token FROM users` 取当前值覆盖 MCP 配置，勿重装 |
+| MCP 401 / 鉴权失败 | Bearer 用的不是 apikey，或 apikey 被主动重置 | 查库 `SELECT apikey FROM users WHERE username=...` 覆盖 MCP 配置的 Bearer；**不要取 token**（token 每次登录轮换，取它必然反复 401）；勿重装 |
 | `update_item` 返回 ok 但字段没变 | 旧版扩展字段更新缺陷（已修） | 重跑 `update_item`；仍不生效再 `get_item` 核对 |
 | 记录显示「其他」/营养配料规格空白 | 录入时 `category` 为空或不在枚举（CAT_TO_EXT 路由失配，扩展表没建行） | `update_item(id=..., category="食物")` 改对分类后服务端会重算健康分并自动补建扩展表行（0.6.21 起，仅改分类也会补行），随后用 `update_item` 补真实字段；MCP 现已拒绝空分类 |
 | 页面营养表空白 | 键名非标准 / nutrition 曾传成字符串被存 null | 用 `update_item` 以**标准键对象**重传，`get_item` 回读确认 |
