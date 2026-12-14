@@ -119,6 +119,15 @@ log "升级部署: 重启服务 (port $PORT)"
 # 本机统一用 supervisord 托管各服务（配置目录 $HOME/myapp/supervisor，
 # 服务 ini 放 conf.d/），所以只要 supervisord 活着，就走 supervisorctl 重启，
 # 不再自己 nohup/double-fork —— 否则会出现两个进程抢同一个端口、谁也不负责拉活。
+#
+# 探测规则（0.6.41 修正，别改回去）：
+#   · supervisord 活着？→ `supervisorctl pid` 返回 0。**不要**用 `supervisorctl status`（全量）
+#     的返回码：只要有别的程序是 STOPPED（本机的 scan-9092 / scanconf-9094 平时就是 STOPPED），
+#     全量 status 返回 3，会被误判成"supervisor 不可用"而错误回退 double-fork 抢 8787 端口。
+#   · 程序是否已纳管？→ 看 `supervisorctl status <PROG>` 的**输出首字段**是否为程序名
+#     （未纳管输出 "<PROG>: ERROR (no such process)"，返回码 4）。
+#   · 只有 supervisorctl/配置真的缺失，或 supervisord 真没在跑，才回退 double-fork，
+#     并且两条回退提示要能区分「没找到 supervisor」与「supervisord 没在跑」。
 LABEL="com.meria.shoppinglog"
 DOMAIN="gui/$(id -u)"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
@@ -139,6 +148,23 @@ if [ -z "$SUP_CTL" ]; then
 fi
 sup() { "$SUP_CTL" -c "$SUP_CONF" "$@"; }
 
+# supervisord 是否活着：只认 `supervisorctl pid`。
+# 千万别用 `supervisorctl status`（全量）的返回码判断——只要有一个程序是 STOPPED，
+# 它整体就返回 3，看起来像"supervisor 不可用"，部署于是错误回退到 double-fork 抢 8787 端口。
+sup_alive() { sup pid >/dev/null 2>&1; }
+
+# 某程序在 supervisor 里的状态（RUNNING/STOPPED/...）；未纳管或查询失败返回空串。
+# 未纳管时 supervisorctl 输出的是 "<prog>: ERROR (no such process)"（以程序名开头、后面跟冒号），
+# 所以不能只看返回码，要确认首字段就是程序名本身。
+sup_prog_state() {
+  local out
+  out="$(sup status "$PROG" 2>&1 || true)"
+  case "$out" in
+    *"no such process"*) return 0 ;;
+  esac
+  printf '%s\n' "$out" | awk -v p="$PROG" '$1==p { print $2; exit }'
+}
+
 # 等健康检查通过（服务刚被拉起时给点时间，最多 ~30s）
 wait_health() {
   for _ in $(seq 1 15); do
@@ -148,10 +174,34 @@ wait_health() {
   return 1
 }
 
-if [ -n "$SUP_CTL" ] && [ -f "$SUP_CONF" ] && sup status >/dev/null 2>&1; then
+if [ -z "$SUP_CTL" ] || [ ! -x "$SUP_CTL" ] || [ ! -f "$SUP_CONF" ]; then
+  # 真的没有 supervisor：明确说清楚是"找不到工具/配置"，而不是"没在跑"
+  # （注意用 if 而不是 `[ ] && log`：脚本开了 set -e，AND 列表整体返回假会直接把脚本带走）
+  if [ -f "$SUP_CONF" ]; then
+    log "提示: 找到 ${SUP_CONF}，但没找到可执行的 supervisorctl（PATH/环境变量都没有），本次按老方式启动"
+  else
+    log "提示: 没有 ${SUP_CONF}，本机未使用 supervisord 托管，本次按老方式启动"
+  fi
+  SUP_MODE="none"
+elif sup_alive; then
+  SUP_MODE="alive"
+else
+  SUP_MODE="dead"
+  log "提示: 找到 supervisorctl 与 ${SUP_CONF}，但 supervisord 没在跑（supervisorctl pid 探测失败），本次按老方式启动"
+fi
+
+# 自检出口：SHOPLOG_DEPLOY_PROBE=1 时只打印探测结论就退出（供 run_tests.py 与人工排障用，
+# 不 restart、不 kill、不落任何东西）。探测逻辑只有这一份，测试验的就是真实判据。
+if [ "${SHOPLOG_DEPLOY_PROBE:-0}" = "1" ]; then
+  printf 'sup_mode=%s\nprog_state=%s\n' "$SUP_MODE" "$(sup_prog_state)"
+  exit 0
+fi
+
+if [ "$SUP_MODE" = "alive" ]; then
   MANAGED_BY="supervisor:$PROG"
-  if sup status "$PROG" >/dev/null 2>&1; then
-    log "supervisor 托管中，执行 supervisorctl restart $PROG"
+  PROG_STATE="$(sup_prog_state)"
+  if [ -n "$PROG_STATE" ]; then
+    log "supervisor 托管中（${PROG} 当前 ${PROG_STATE}，supervisord pid $(sup pid 2>/dev/null || echo '?')），执行 supervisorctl restart $PROG"
     if ! sup restart "$PROG" >/dev/null 2>&1; then
       log "WARN: supervisorctl restart 返回非 0（可能还在启动），继续等健康检查"
     fi
@@ -163,14 +213,17 @@ if [ -n "$SUP_CTL" ] && [ -f "$SUP_CONF" ] && sup status >/dev/null 2>&1; then
       sleep 2
       log "已停止旧进程 $PID"
     fi
-    log "supervisor 里还没有 ${PROG}，执行 reread + update 纳管"
+    log "supervisord 在跑，但 ${PROG} 未纳管（无该 program 配置或刚改过 ini），执行 reread + update 纳管"
     sup reread >/dev/null 2>&1
     sup update >/dev/null 2>&1
+    PROG_STATE="$(sup_prog_state)"
+    if [ -n "$PROG_STATE" ]; then
+      log "纳管完成：${PROG} 状态 ${PROG_STATE}"
+    else
+      die "supervisord 在跑，但 ${PROG} 仍未被纳管：请确认 $HOME/myapp/supervisor/conf.d/${PROG}.ini 存在且 [program:${PROG}] 的 command/directory 正确，然后重跑部署"
+    fi
   fi
 else
-  if [ -f "$SUP_CONF" ]; then
-    log "提示: 有 ${SUP_CONF}，但 supervisorctl 不可用或 supervisord 没在跑，本次按老方式启动"
-  fi
   MANAGED_BY="double-fork"
   PID=$(lsof -tiTCP:"$PORT" -sTCP:LISTEN 2>/dev/null || true)
   if [ -n "$PID" ]; then

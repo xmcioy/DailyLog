@@ -2095,6 +2095,137 @@ def t_public_access_model_api_isolated(s):
     assert_eq(len(d.get("items") or []), 0, "新用户初始不应有任何记录")
 
 
+# ---------------------------------------------------------------- 部署托管探测（0.6.41）
+# 背景：deploy.sh 曾用 `supervisorctl status`（全量）的返回码判「supervisord 活没活」。
+# 本机 scan-9092 / scanconf-9094 常驻 STOPPED，全量 status 恒返回 3，于是部署每次都以为
+# supervisor 不可用，回退 double-fork 自己起一个，跟 supervisord 抢 8787 端口。
+# 下面用「假 supervisorctl」驱动 deploy.sh 的真实探测代码（SHOPLOG_DEPLOY_PROBE=1 只探测不动作）。
+_FAKE_CTL = r'''#!/bin/bash
+# 假 supervisorctl：mode 由 FAKE_SUP_MODE 控制，其余参数（-c conf）忽略
+mode="${FAKE_SUP_MODE:-alive_managed}"
+sub=""; prog=""
+i=1
+while [ $i -le $# ]; do
+  a="${!i}"
+  if [ "$a" = "-c" ]; then i=$((i+2)); continue; fi
+  if [ -z "$sub" ]; then sub="$a"; else prog="$a"; fi
+  i=$((i+1))
+done
+case "$sub" in
+  pid)
+    [ "$mode" = "dead" ] && { echo "unix:///tmp/none.sock refused connection" >&2; exit 7; }
+    echo 4242; exit 0 ;;
+  status)
+    if [ -z "$prog" ]; then
+      # 全量 status：存在 STOPPED 程序时返回 3（正是老代码踩的坑）
+      echo "csas-log-agent                  RUNNING   pid 2201, uptime 2:00:00"
+      echo "scan-9092                       STOPPED   Dec 14 09:00 AM"
+      echo "scanconf-9094                   STOPPED   Dec 14 09:00 AM"
+      echo "shoppinglog                     RUNNING   pid 100, uptime 1:00:00"
+      exit 3
+    fi
+    if [ "$mode" = "alive_unmanaged" ]; then
+      echo "$prog: ERROR (no such process)"; exit 4
+    fi
+    echo "$prog                     RUNNING   pid 100, uptime 1:00:00"; exit 0 ;;
+  *) exit 0 ;;
+esac
+'''
+
+
+def _deploy_probe(mode, ctl=None, conf_exists=True):
+    """跑一次 deploy.sh 的探测出口，返回 stdout 文本。"""
+    tmp = Path(tempfile.mkdtemp(prefix="deploy_probe_"))
+    try:
+        app = tmp / "app"
+        app.mkdir()
+        (app / "config.local.json").write_text(json.dumps({"db": {"engine": "sqlite"}}), encoding="utf-8")
+        if ctl is None:
+            ctl = tmp / "supervisorctl"
+            ctl.write_text(_FAKE_CTL, encoding="utf-8")
+            ctl.chmod(0o755)
+        conf = tmp / "supervisord.conf"
+        if conf_exists:
+            conf.write_text("[supervisorctl]\nserverurl=unix:///tmp/x.sock\n", encoding="utf-8")
+        env = dict(os.environ)
+        env.update({
+            "SHOPLOG_DEPLOY_PROBE": "1",
+            "SHOPLOG_SRC": str(ROOT),
+            "SHOPLOG_APP": str(app),
+            "SHOPLOG_SUPERVISOR_CTL": str(ctl),
+            "SHOPLOG_SUPERVISOR_CONF": str(conf) if conf_exists else str(tmp / "nope.conf"),
+            "FAKE_SUP_MODE": mode,
+        })
+        r = subprocess.run(["bash", str(SCRIPTS / "deploy.sh")],
+                           cwd=str(ROOT), env=env, capture_output=True, text=True, timeout=120)
+        return r.returncode, r.stdout + r.stderr
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _probe_kv(out):
+    """只取探测出口的两行输出（sup_mode= / prog_state=），别把日志里的等号混进来。"""
+    kv = {}
+    for ln in out.splitlines():
+        ln = ln.strip()
+        for key in ("sup_mode", "prog_state"):
+            if ln.startswith(key + "="):
+                kv[key] = ln[len(key) + 1:]
+    return kv
+
+
+@case("部署托管探测：其它程序 STOPPED 时仍必须走 supervisor（不得回退 double-fork）")
+def t_deploy_probe_alive(s):
+    rc, out = _deploy_probe("alive_managed")
+    kv = _probe_kv(out)
+    assert_eq(rc, 0, f"探测应正常退出，实际 rc={rc}，输出：{out[-800:]}")
+    assert_eq(kv.get("sup_mode"), "alive",
+              "全量 status 返回 3 时仍须判定 supervisord 可达（老代码在这里误判成不可用）")
+    assert_eq(kv.get("prog_state"), "RUNNING", "已纳管的 shoppinglog 应读出 RUNNING")
+
+
+@case("部署托管探测：判据必须是 supervisorctl pid，不能再用全量 status 返回码")
+def t_deploy_probe_static(s):
+    txt = (SCRIPTS / "deploy.sh").read_text(encoding="utf-8")
+    live = "\n".join(_live_lines(txt, ("#",)))
+    assert_true(re.search(r"sup\s+pid\s*>", live), "deploy.sh 缺少 `supervisorctl pid` 判活")
+    assert_true("sup_alive()" in live, "deploy.sh 缺少 sup_alive() 判活封装")
+    assert_true("sup_prog_state()" in live, "deploy.sh 缺少 sup_prog_state() 纳管判断")
+    assert_true(not re.search(r"sup\s+status\s*>\s*/dev/null", live),
+                "deploy.sh 仍在用全量 `supervisorctl status` 的返回码判活（会因 STOPPED 程序误判）")
+    assert_true("no such process" in live, "纳管判断须识别 `no such process` 输出")
+    # 两条回退提示必须能区分「没找到 supervisor」与「supervisord 没在跑」
+    assert_true("没找到可执行的 supervisorctl" in txt, "缺少「找不到 supervisorctl」的回退提示")
+    assert_true("supervisord 没在跑" in txt, "缺少「supervisord 没在跑」的回退提示")
+
+
+@case("部署托管探测：supervisord 真没在跑才回退 double-fork")
+def t_deploy_probe_dead(s):
+    rc, out = _deploy_probe("dead")
+    kv = _probe_kv(out)
+    assert_eq(rc, 0, f"探测应正常退出，实际 rc={rc}，输出：{out[-800:]}")
+    assert_eq(kv.get("sup_mode"), "dead", "supervisorctl pid 连不上时判为 dead，才允许回退")
+    assert_true("supervisord 没在跑" in out, "回退提示要说明是 supervisord 没在跑")
+
+
+@case("部署托管探测：程序未纳管时判为 alive + 空状态，提示走 reread/update")
+def t_deploy_probe_unmanaged(s):
+    rc, out = _deploy_probe("alive_unmanaged")
+    kv = _probe_kv(out)
+    assert_eq(rc, 0, f"探测应正常退出，实际 rc={rc}，输出：{out[-800:]}")
+    assert_eq(kv.get("sup_mode"), "alive", "程序未纳管不等于 supervisord 不可用")
+    assert_eq(kv.get("prog_state"), "", "未纳管时状态应为空（不能把 ERROR 行当成状态）")
+
+
+@case("部署托管探测：supervisorctl 缺失时判为 none，回退提示点明找不到工具")
+def t_deploy_probe_no_ctl(s):
+    rc, out = _deploy_probe("alive_managed", ctl=Path("/nonexistent/supervisorctl"))
+    kv = _probe_kv(out)
+    assert_eq(rc, 0, f"探测应正常退出，实际 rc={rc}，输出：{out[-800:]}")
+    assert_eq(kv.get("sup_mode"), "none", "找不到可执行 supervisorctl 应判 none")
+    assert_true("没找到可执行的 supervisorctl" in out, "回退提示要说明是找不到 supervisorctl")
+
+
 # ---------------------------------------------------------------- 运行
 def main():
     ap = argparse.ArgumentParser()
