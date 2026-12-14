@@ -13,6 +13,7 @@
   - 覆盖：鉴权、密码策略、改密、token 重置、管理员权限、数据隔离、可见性、扩展字段不丢失
 """
 import argparse
+import base64
 import json
 import os
 import re
@@ -67,7 +68,8 @@ class Server:
         self.proc = None
 
     def __enter__(self):
-        env = dict(os.environ, SHOPLOG_ROOT=str(self.app))
+        env = dict(os.environ, SHOPLOG_ROOT=str(self.app),
+                   SHOPLOG_SITE_DIR=str(self.tmp / "site"))
         self.proc = subprocess.Popen(
             [PY, "server.py", "--port", str(self.port)],
             cwd=str(SCRIPTS), env=env,
@@ -170,6 +172,13 @@ class Server:
                 con.close()
         return tok
 
+    def apikey_of(self, username):
+        """取长期 apikey（0.6.32：MCP 端点只认它，不认登录 token）。"""
+        rows = self.sql("SELECT apikey FROM users WHERE username=?", (username,))
+        if not rows or not rows[0][0]:
+            raise AssertionError(f"用户 {username} 没有 apikey")
+        return rows[0][0]
+
     def make_admin_first(self, username="root", password="Root@12345"):
         """首个用户：注册后提权为管理员。返回 token。"""
         return self.make_user(username, password, admin=True)
@@ -228,10 +237,16 @@ def t_mcp_version(s):
     # 无效 Token：必须是 401 JSON，不能被登录页 302 吞掉（nginx auth_request 踩过的坑）
     code, _ = s.post("/api/mcp", init, token="invalid-token")
     assert_eq(code, 401, "无效 Token 调用 /api/mcp 状态码")
-    # 有效 Token：serverInfo.version 必须等于仓库 VERSION
+    # 登录 token 冒充 apikey：必须 401（两个值分开，且 token 会随登录轮换）
     tok = s.make_user("mcp_ver", "Mcpver@12345")
     code, d = s.post("/api/mcp", init, token=tok)
-    assert_eq(code, 200, "有效 Token 调用 /api/mcp 状态码")
+    assert_eq(code, 401, "登录 token 调用 /api/mcp 应 401")
+    assert_eq(d.get("error_code"), "invalid_apikey", "401 应显式标记 invalid_apikey")
+    assert_true("apikey" in (d.get("error") or ""), "401 文案应点名 apikey")
+    # 有效 apikey：serverInfo.version 必须等于仓库 VERSION
+    key = s.apikey_of("mcp_ver")
+    code, d = s.post("/api/mcp", init, token=key)
+    assert_eq(code, 200, "有效 apikey 调用 /api/mcp 状态码")
     assert_eq(d["result"]["serverInfo"]["version"], version.get_version(), "MCP serverInfo 版本")
 
 
@@ -600,6 +615,89 @@ PNG_1PX = ("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8"
 PNG_4X2 = ("iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAIAAADwyuo0AAAAFElEQVR4nGP4z8DAAMb//0MZ"
            "UA4Aep8J984HxOcAAAAASUVORK5CYII=")
 
+# ---- HEIC/HEIF 样本：现场用 macOS sips 把一张带文字的 PNG 转成 .heic ----
+# 不往仓库里塞二进制样本；顺便保证「拿到的 HEIC 头是真 heic brand」。
+def make_heic_sample():
+    """返回 (heic_bytes, has_text)；本机缺 sips/Pillow 时返回 (None, False)。"""
+    if not shutil.which("sips"):
+        return None, False
+    try:
+        from PIL import Image, ImageDraw, ImageFont
+    except Exception:
+        return None, False
+    font, has_text = None, False
+    for fp in ("/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+               "/System/Library/Fonts/PingFang.ttc",
+               "/System/Library/Fonts/Helvetica.ttc"):
+        if Path(fp).exists():
+            try:
+                font = ImageFont.truetype(fp, 28)
+                has_text = True
+                break
+            except Exception:
+                font = None
+    img = Image.new("L", (300, 110), 255)
+    if font is not None:
+        d = ImageDraw.Draw(img)
+        d.text((8, 8), "牛奶 250ml", fill=0, font=font)
+        d.text((8, 58), "15.80元", fill=0, font=font)
+    tmpd = Path(tempfile.mkdtemp(prefix="shoplog_heic_"))
+    png = tmpd / "sample.png"
+    img.save(png, format="PNG", optimize=True)
+    heic = tmpd / "IMG_1106.heic"
+    r = subprocess.run(["sips", "-s", "format", "heic", str(png), "--out", str(heic)],
+                       capture_output=True, timeout=120)
+    if r.returncode != 0 or not heic.is_file():
+        return None, False
+    return heic.read_bytes(), has_text
+
+
+def _heif_decodable(raw):
+    """用 sips 把字节解成 JPEG，确认样本是真能解码的 HEIF（不是改了后缀的垃圾）。"""
+    if not shutil.which("sips"):
+        return True
+    tmpd = Path(tempfile.mkdtemp(prefix="shoplog_heif_probe_"))
+    src, out = tmpd / "probe.heif", tmpd / "probe.jpg"
+    src.write_bytes(raw)
+    try:
+        r = subprocess.run(["sips", "-s", "format", "jpeg", str(src), "--out", str(out)],
+                           capture_output=True, timeout=120)
+        ok = r.returncode == 0 and out.is_file() and out.read_bytes()[:3] == b"\xff\xd8\xff"
+    finally:
+        shutil.rmtree(tmpd, ignore_errors=True)
+    return ok
+
+
+def make_heif_sample():
+    """返回 (heif_bytes, has_text)；本机缺 sips/Pillow 时返回 (None, False)。
+
+    本机 sips 的 public.heif 只可读不可写（--formats 里没有 Writable），
+    所以先用 sips 生成 HEIC，再把 ftyp 主品牌改写成 mif1 —— 该文件的
+    compatible brands 里本来就有 mif1，改完仍是合法 HEIF 容器
+    （用例里会用 sips 回读解码验证，确保不是「乱改后缀」的假样本）。
+    """
+    heic_bytes, has_text = make_heic_sample()
+    if not heic_bytes:
+        return None, False
+    raw = bytearray(heic_bytes)
+    if raw[4:8] != b"ftyp":
+        return None, False
+    if b"mif1" not in bytes(raw[:32]):
+        return None, False
+    raw[8:12] = b"mif1"
+    heif = bytes(raw)
+    if not _heif_decodable(heif):
+        return None, False
+    return heif, has_text
+
+
+def sniff_head_bytes(raw):
+    return bytes(raw)[:16]
+
+
+def sniff_head(path):
+    return sniff_head_bytes(Path(path).read_bytes())
+
 
 @case("首次部署：自动建默认管理员，凭 INITIAL_ADMIN.txt 即可登录")
 def t_bootstrap_admin(s):
@@ -624,7 +722,8 @@ def t_bootstrap_admin(s):
 def t_bootstrap_idempotent(s):
     assert_eq(s.sql("SELECT COUNT(*) FROM users")[0][0], 1, "空库启动应恰好 1 个用户")
     # 用同一运行目录再跑一次 ensure_schema：应返回 None（不重复建号）
-    env = dict(os.environ, SHOPLOG_ROOT=str(s.app))
+    env = dict(os.environ, SHOPLOG_ROOT=str(s.app),
+               SHOPLOG_SITE_DIR=str(s.tmp / "site"))
     r = subprocess.run(
         [PY, "-c", "import server;print(server.ensure_schema())"],
         cwd=str(SCRIPTS), env=env, capture_output=True, text=True, timeout=60)
@@ -676,6 +775,211 @@ def t_images_flow(s):
                                "images": [p2]}, tok)[1]["id"]
     assert_eq(s.post("/api/delete", {"id": iid2}, tok)[0], 200, "删除记录应成功")
     assert_true(not (s.app / p2).exists(), "记录删除后图片文件也应清理")
+
+
+@case("图片：HEIF(.heif) 上传自动转 JPG（mif1 容器、字节为 JPEG、可解码）")
+def t_heif_upload(s):
+    heif_bytes, has_text = make_heif_sample()
+    if heif_bytes is None:
+        print("     [跳过] 本机无法生成 HEIF 样本（缺 sips / Pillow）")
+        return
+    head = sniff_head_bytes(heif_bytes)
+    # 前置：样本是真 HEIF（ftyp 主品牌 mif1），不是改了后缀的 JPEG
+    assert_eq(head[4:8], b"ftyp", "样本应是 ISO-BMFF 容器")
+    assert_true(head[8:12] in (b"mif1", b"msf1"), f"样本主品牌应是 mif1/msf1，实际: {head[8:12]!r}")
+    assert_true(head[:3] != b"\xff\xd8\xff", "样本不应是 JPEG 字节")
+
+    tok = s.make_user("heif1", "Heif@123456")
+    b64 = base64.b64encode(heif_bytes).decode()
+    code, d = s.post("/api/images", {"images": [b64], "filenames": ["IMG_3001.HEIF"],
+                                     "purchase_date": "2026-11-03"}, tok)
+    assert_eq(code, 200, ".heif 预上传应成功")
+    paths = d.get("images") or []
+    assert_eq(len(paths), 1, "应返回 1 个归档路径")
+    p = paths[0]
+    assert_true(p.lower().endswith(".jpg"), f".heif 应落成 .jpg，实际: {p}")
+    assert_eq(d.get("converted"), 1, "应报告 1 张已转码")
+    assert_true(not (d.get("unconverted") or []), "转码成功时不应有 unconverted")
+    assert_true("IMG_3001" in p, f"未填商品名时应沿用原始文件名，实际: {p}")
+
+    disk = s.app / p
+    assert_true(disk.is_file(), f"归档文件应存在: {p}")
+    disk_head = sniff_head(disk)
+    assert_true(disk_head[:3] == b"\xff\xd8\xff", f"落盘字节应是 JPEG，实际头: {disk_head[:4]!r}")
+    assert_true(disk_head[4:8] != b"ftyp", "落盘文件不应还是 HEIF 字节")
+
+    pil = None
+    try:
+        from PIL import Image
+        pil = Image
+    except Exception:
+        pass
+    if pil is not None:
+        with pil.open(disk) as im:
+            w, h = im.size
+            fmt = im.format
+        assert_eq(fmt, "JPEG", "重新解码格式应是 JPEG")
+        assert_true(w > 0 and h > 0, f"解码尺寸应有效: {w}x{h}")
+
+    if has_text:
+        import local_ocr
+        ocr = local_ocr.ocr_fields([str(disk)])
+        text = ocr.get("ocr_text") or ""
+        assert_true(("牛奶" in text) or ("15.80" in text) or ("牛奶" in (ocr.get("name") or "")),
+                    f"OCR 应读出图中文字，实际: {text!r}")
+
+    # 一次性直传（/api/upload）同样要转成 .jpg
+    code, d2 = s.post("/api/upload", {"images": [b64], "filenames": ["IMG_3002.heif"],
+                                      "name": "HEIF 直传", "price": 12.5,
+                                      "category": "食物"}, tok)
+    assert_eq(code, 200, "/api/upload 直传 HEIF 应成功")
+    row = [it for it in s.get("/api/items", tok)[1]["items"] if it["id"] == d2["id"]][0]
+    up = row["images"]
+    assert_true(bool(up), "/api/upload 应归档图片")
+    for q in up:
+        assert_true(q.lower().endswith(".jpg"), f"/api/upload 的 HEIF 也应落成 .jpg: {q}")
+        assert_true(sniff_head(s.app / q)[:3] == b"\xff\xd8\xff",
+                    f"/api/upload 落盘字节应是 JPEG: {q}")
+    assert_eq(row.get("health_score"), None, "无营养无配料时不应硬凑健康分")
+
+
+@case("图片：伪 HEIF / 非图片转不了码时按 .heif 原后缀保留，不伪装成 .jpg")
+def t_heif_kept_original(s):
+    tok = s.make_user("heif2", "Heif@123456")
+    # 头是 ftyp+mif1 但内容全是垃圾：嗅探认定是 HEIF 家族，所有转码器都会失败
+    fake = b"\x00\x00\x00\x18ftypmif1\x00\x00\x00\x00mif1heic" + b"\x00" * 64
+    code, d = s.post("/api/images", {"images": [base64.b64encode(fake).decode()],
+                                     "filenames": ["broken.heif"],
+                                     "purchase_date": "2026-11-03"}, tok)
+    assert_eq(code, 200, "转码失败的 HEIF 也应受理（保留原文件）")
+    p = (d.get("images") or [""])[0]
+    assert_true(p.lower().endswith(".heif"), f"转码失败应保留原后缀 .heif（不得硬改成 .heic），实际: {p}")
+    assert_eq(len(d.get("unconverted") or []), 1, "应返回转码失败清单")
+    assert_true((s.app / p).read_bytes() == fake, "失败时应原字节原样保留")
+    assert_true(not d.get("converted"), "失败时不应报告已转码")
+
+    # 认不出格式的非图片：按原始文件名后缀如实保留，不改成 .jpg
+    junk = b"this is definitely not an image" * 4
+    code, d2 = s.post("/api/images", {"images": [base64.b64encode(junk).decode()],
+                                      "filenames": ["note.heif"],
+                                      "purchase_date": "2026-11-03"}, tok)
+    assert_eq(code, 200, "非图片字节也应受理（如实保存）")
+    p2 = (d2.get("images") or [""])[0]
+    assert_true(p2.lower().endswith(".heif"), f"非图片应按原名后缀保留 .heif，实际: {p2}")
+    assert_true((s.app / p2).read_bytes() == junk, "非图片字节应原样保留")
+    assert_true(not d2.get("converted"), "非图片不应报告已转码")
+
+    # 兜底后缀只取「真实容器对应」的：伪 HEIF 名字却叫 .png，不能被当成 png 存
+    code, d3 = s.post("/api/images", {"images": [base64.b64encode(fake).decode()],
+                                      "filenames": ["wrong.png"],
+                                      "purchase_date": "2026-11-03"}, tok)
+    assert_eq(code, 200, "后缀与字节不符时也应受理")
+    p3 = (d3.get("images") or [""])[0]
+    assert_true(p3.lower().endswith(".heic"), f"字节是 HEIF 时应回到 .heic 后缀，实际: {p3}")
+    assert_true((s.app / p3).read_bytes() == fake, "字节应原样保留")
+
+
+@case("图片：HEIC 上传自动转 JPG（扩展名/字节一致、可解码、OCR 出字）")
+def t_heic_upload(s):
+    heic_bytes, has_text = make_heic_sample()
+    if heic_bytes is None:
+        print("     [跳过] 本机没有 sips，无法生成 HEIC 样本")
+        return
+    # 前置：样本确实是 HEIC（ftyp 主品牌 heic），不是改了后缀的 JPEG
+    assert_true(sniff_head_bytes(heic_bytes)[4:8] == b"ftyp"
+                and sniff_head_bytes(heic_bytes)[8:12] in (b"heic", b"heix", b"mif1"),
+                f"样本应是真 HEIC，实际头: {sniff_head_bytes(heic_bytes)[:12]!r}")
+
+    tok = s.make_user("heic1", "Heic@123456")
+    b64 = base64.b64encode(heic_bytes).decode()
+    # 商品名故意留空：此时后端应拿前端带上来的原始文件名当存档名
+    code, d = s.post("/api/images", {"images": [b64], "filenames": ["IMG_1106.HEIC"],
+                                     "purchase_date": "2026-11-01"}, tok)
+    assert_eq(code, 200, "HEIC 预上传应成功")
+    paths = d.get("images") or []
+    assert_eq(len(paths), 1, "应返回 1 个归档路径")
+    p = paths[0]
+    assert_true(p.lower().endswith(".jpg"), f"HEIC 应落成 .jpg，实际: {p}")
+    assert_eq(d.get("converted"), 1, "应报告 1 张已转码")
+    assert_true(not (d.get("unconverted") or []), "转码成功时不应有 unconverted")
+    assert_true("IMG_1106" in p, f"未填商品名时应沿用原始文件名，实际: {p}")
+
+    disk = s.app / p
+    assert_true(disk.is_file(), f"归档文件应存在: {p}")
+    head = sniff_head(disk)
+    assert_true(head[:3] == b"\xff\xd8\xff", f"落盘字节应是 JPEG，实际头: {head[:4]!r}")
+    assert_true(head[4:8] != b"ftyp", "落盘文件不应还是 HEIC 字节")
+
+    # 可被重新解码（浏览器 <img> 与后续 OCR 都依赖这点）
+    pil = None
+    try:
+        from PIL import Image
+        pil = Image
+    except Exception:
+        pass
+    if pil is not None:
+        with pil.open(disk) as im:
+            w, h = im.size
+            fmt = im.format
+        assert_eq(fmt, "JPEG", "重新解码格式应是 JPEG")
+        assert_true(w > 0 and h > 0, f"解码尺寸应有效: {w}x{h}")
+
+    # OCR 能读出图里的字
+    if has_text:
+        import local_ocr
+        ocr = local_ocr.ocr_fields([str(disk)])
+        text = ocr.get("ocr_text") or ""
+        assert_true(("牛奶" in text) or ("15.80" in text) or ("牛奶" in (ocr.get("name") or "")),
+                    f"OCR 应读出图中文字，实际: {text!r}")
+
+    # 记录里也能正常关联这张转码后的图
+    code, d2 = s.post("/api/add", {"name": "HEIC 商品", "price": 15.8, "category": "食物",
+                                   "images": [p]}, tok)
+    assert_eq(code, 200, "带 HEIC 转码图的记录应能保存")
+    row = [it for it in s.get("/api/items", tok)[1]["items"] if it["id"] == d2["id"]][0]
+    assert_eq(row["images"], [p], "记录应关联转码后的 .jpg 路径")
+
+    # 一次性走 /api/upload（base64 直传）：同样要转成 .jpg 落盘
+    code, d3 = s.post("/api/upload", {"images": [b64], "filenames": ["IMG_2001.HEIC"],
+                                      "name": "HEIC 直传", "price": 9.9,
+                                      "category": "食物"}, tok)
+    assert_eq(code, 200, "/api/upload 直传 HEIC 应成功（无营养表时曾 500）")
+    row3 = [it for it in s.get("/api/items", tok)[1]["items"] if it["id"] == d3["id"]][0]
+    up_imgs = row3["images"]
+    assert_true(bool(up_imgs), "/api/upload 应归档图片")
+    for q in up_imgs:
+        assert_true(q.lower().endswith(".jpg"), f"/api/upload 的 HEIC 也应落成 .jpg: {q}")
+        assert_true(sniff_head(s.app / q)[:3] == b"\xff\xd8\xff",
+                    f"/api/upload 落盘字节应是 JPEG: {q}")
+    # 图里没有营养表 / 配料表：评分应为空而不是抛异常
+    assert_eq(row3.get("health_score"), None, "无营养无配料时不应硬凑健康分")
+
+
+@case("图片：伪 HEIC/非图片转不了码时如实保留 .heic，不伪装成 .jpg")
+def t_heic_kept_original(s):
+    tok = s.make_user("heic2", "Heic@123456")
+    # 头是 ftyp+heic 但内容是垃圾：嗅探认定是 HEIC，所有转码器都会失败
+    fake = b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00heicmif1" + b"\x00" * 64
+    code, d = s.post("/api/images", {"images": [base64.b64encode(fake).decode()],
+                                     "filenames": ["broken.heic"],
+                                     "purchase_date": "2026-11-02"}, tok)
+    assert_eq(code, 200, "转码失败的 HEIC 也应受理（保留原文件）")
+    p = (d.get("images") or [""])[0]
+    assert_true(p.lower().endswith(".heic"), f"转码失败应保留 .heic，实际: {p}")
+    assert_eq(len(d.get("unconverted") or []), 1, "应返回转码失败清单")
+    assert_true((s.app / p).read_bytes() == fake, "失败时应原字节原样保留")
+    assert_true(not d.get("converted"), "失败时不应报告已转码")
+
+    # 认不出格式的非图片：按原始文件名后缀如实保留，不改成 .jpg
+    junk = b"this is definitely not an image" * 4
+    code, d2 = s.post("/api/images", {"images": [base64.b64encode(junk).decode()],
+                                      "filenames": ["note.heic"],
+                                      "purchase_date": "2026-11-02"}, tok)
+    assert_eq(code, 200, "非图片字节也应受理（如实保存）")
+    p2 = (d2.get("images") or [""])[0]
+    assert_true(p2.lower().endswith(".heic"), f"非图片应按原名后缀保留，实际: {p2}")
+    assert_true((s.app / p2).read_bytes() == junk, "非图片字节应原样保留")
+    assert_true(not d2.get("converted"), "非图片不应报告已转码")
 
 
 @case("图片：拒绝越界路径（目录穿越）")
@@ -1363,6 +1667,20 @@ def t_health_on_add(s):
     assert_eq(rows[0][1], hs["level"], "items.health_level 应落库")
 
 
+@case("健康评分：品类路由唯一入口（非食品不得走食品口径）")
+def t_health_routing(s):
+    nut = {"energy_kj": 900, "protein_g": 2, "fat_g": 5, "carbs_g": 40, "sodium_mg": 300}
+    ing = "水、甘油、肉豆蔻酸、氢氧化钾、泛醇"
+    # 食品 → 食品口径
+    assert_eq(health_score.score_by_category(nut, ing, "食物")["score"],
+              health_score.score_food(nut, ing)["score"], "食物应走 score_food")
+    # 非食品 → 日化口径（曾经 recalc 脚本直调 score_food，同商品线上 72 / 离线 63）
+    assert_eq(health_score.score_by_category(nut, ing, "美妆护肤")["score"],
+              health_score.score_cosmetic(ing)["score"], "非食品应走 score_cosmetic")
+    assert_true(health_score.score_by_category(nut, ing, "美妆护肤")["score"]
+                != health_score.score_food(nut, ing)["score"], "两套口径不应同分")
+
+
 @case("营养归一化：非标键名 / 千卡 / 带单位字符串自动转标准键")
 def t_nutrition_normalize(s):
     tok = s.make_user("nutr1", "Nu@123456")
@@ -1489,6 +1807,40 @@ def t_health_on_update(s):
     assert_eq(forced["health_score"], 88.0, "管理员 force_health=true 时复核分应保留")
 
 
+@case("健康评分：同款多口味缺配料的口味继承完整口味的分（不跳档）")
+def t_health_group_align(s):
+    """一包多口味 = 一个 product_group 下的多条记录。缺配料表的那条不能因为
+    「少了一张表所以少扣分」反而拿到更高档次 —— 必须与同组完整口味对齐。"""
+    tok = s.make_user("grp1", "Grp@123456")
+    full_id = s.post("/api/add", {
+        "name": "糯糯铜锣烧（浓厚生巧味）", "price": 9.9, "category": "食品",
+        "product_group": "罗森 糯糯铜锣烧",
+        "nutrition": {"energy_kj": 1232, "protein_g": 3.5, "fat_g": 17.4,
+                      "carbs_g": 31.1, "sodium_mg": 95},
+        "ingredients": "小麦粉、白砂糖、植物油、可可液块、麦芽糊精、食用香精、"
+                       "单硬脂酸甘油酯、卡拉胶、柠檬酸、山梨酸钾、焦糖色、碳酸氢钠、食用盐",
+    }, tok)[1]["id"]
+    bare_id = s.post("/api/add", {
+        "name": "糯糯铜锣烧（抹茶生巧味）", "price": 9.9, "category": "食品",
+        "product_group": "罗森 糯糯铜锣烧",
+        "nutrition": {"energy_kj": 1226, "protein_g": 3.4, "fat_g": 16.5,
+                      "carbs_g": 32.8, "sodium_mg": 111},
+    }, tok)[1]["id"]
+    items = {x["id"]: x for x in s.get("/api/items", tok)[1]["items"]}
+    a, b = items[full_id], items[bare_id]
+    assert_true(b["health_score"] is not None, "缺配料表也要有分（按营养表算后再对齐）")
+    assert_eq(b["health_score"], a["health_score"],
+              f"缺配料口味应与完整口味同分（{b['health_score']} vs {a['health_score']}）")
+    assert_eq(b["health_grade"], a["health_grade"], "同款两口味不应跨档")
+    assert_true("同款多口味" in (b.get("health_reason") or ""), "理由应注明继承来源")
+    # 补齐配料后应改回按自身数据评分，不再继承
+    s.post("/api/update", {"id": bare_id, "ingredients": "小麦粉、抹茶粉、白砂糖、植物油"}, tok)
+    after = {x["id"]: x for x in s.get("/api/items", tok)[1]["items"]}[bare_id]
+    assert_true("同款多口味" not in (after.get("health_reason") or ""),
+                "补表后应脱离继承，按自身数据算分")
+    assert_true(after["health_score"] is not None, "补表后仍应有分")
+
+
 @case("公开广场：按健康档次 A/B/C/D 筛选")
 def t_public_grade_filter(s):
     tok = s.make_user("hs3", "Hs@123456")
@@ -1544,11 +1896,12 @@ def t_grade_bands_consistent(s):
 @case("MCP：add_item 分类必填、非法值被拒、「食品」归一为「食物」")
 def t_mcp_category_required(s):
     tok = s.make_user("cat1", "Cat@123456")
+    key = s.apikey_of("cat1")
 
     def call(arguments):
         return s.post("/api/mcp", {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                                    "params": {"name": "add_item", "arguments": arguments}},
-                      token=tok)
+                      token=key)
 
     # 1) 缺分类：必须报错，且不能落库
     code, d = call({"name": "无分类锅巴", "price": 9.9})
@@ -1584,10 +1937,11 @@ def t_cat_fix_creates_ext_row(s):
     规格/标准号等字段无处落盘，页面长期空白。
     """
     tok = s.make_user("cat2", "Cat@123456")
+    key = s.apikey_of("cat2")
     def call(name, arguments):
         return s.post("/api/mcp", {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                                    "params": {"name": name, "arguments": arguments}},
-                      token=tok)
+                      token=key)
 
     code, d = s.post("/api/add", {"name": "脏数据鳕鱼饼", "price": 13.95, "category": "其他"},
                      token=tok)
@@ -1602,6 +1956,60 @@ def t_cat_fix_creates_ext_row(s):
     assert_eq(s.sql("SELECT category FROM items WHERE id=?", (iid,))[0][0], "食物", "分类应已改为食物")
     assert_eq(len(s.sql("SELECT item_id FROM food_items WHERE item_id=?", (iid,))), 1,
               "仅改分类也应补建 food_items 行")
+
+
+@case("MCP API Key：本人列表返回完整明文（可复制），管理员看他人仍脱敏")
+def t_apikeys_plaintext(s):
+    """网页「设置 → MCP API Key」要能直接复制完整 Key，不再「仅创建时可见一次」。
+
+    - 本人 GET /api/apikeys 必须回完整 api_key（= 创建时返回值），prefix 仍保留给兼容方
+    - 明文必须真的能鉴权（不是摆设），否则复制出去也用不了
+    - 管理员 /api/users 走的是另一套脱敏逻辑，任何完整 Key 都不得泄露
+    """
+    tok = s.make_user("key1", "Key@123456")
+    code, d = s.post("/api/apikeys", {"name": "家里脚本"}, token=tok)
+    assert_eq(code, 200, "创建 Key 应成功")
+    created = d.get("api_key") or ""
+    assert_true(len(created) == 36, f"UUID4 长度应为 36，实际 {len(created)}")
+    assert_eq(d.get("name"), "家里脚本", "备注名应回显")
+
+    code, d = s.get("/api/apikeys", tok)
+    assert_eq(code, 200, "本人读取 Key 列表应成功")
+    keys = d.get("keys") or []
+    assert_eq(len(keys), 1, "应恰好 1 把 Key")
+    k = keys[0]
+    assert_eq(k.get("api_key"), created, "本人列表必须返回完整明文 Key")
+    assert_true("*" in (k.get("prefix") or ""), "prefix 应保留脱敏格式（兼容旧调用方）")
+    assert_true(k.get("prefix") != created, "prefix 不得等于明文")
+    assert_eq(k.get("is_active"), 1, "新建 Key 应处于启用状态")
+
+    # 明文可直接用于 MCP 端点（复制出去就能用）
+    init = {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {"protocolVersion": "2024-11-05", "capabilities": {},
+                       "clientInfo": {"name": "test", "version": "1"}}}
+    assert_eq(s.post("/api/mcp", init, token=created)[0], 200,
+              "列表返回的明文 Key 应可直接鉴权 MCP")
+
+    # 他人看不到这把 Key
+    other = s.make_user("key2", "Key@123456")
+    code, d2 = s.get("/api/apikeys", other)
+    assert_eq(len(d2.get("keys") or []), 0, "不应看到他人 Key")
+
+    # 管理员用户列表仍脱敏：无 api_key 字段、无明文
+    admin = s.make_user("keyroot", "Keyroot@12345", admin=True)
+    code, d3 = s.get("/api/users", admin)
+    assert_eq(code, 200, "管理员用户列表应成功")
+    row = [u for u in d3.get("users", []) if u.get("username") == "key1"]
+    assert_true(row, "管理员列表应包含 key1")
+    assert_true("api_key" not in row[0], "管理员列表不得出现 api_key 明文字段")
+    assert_true("*" in (row[0].get("apikey_masked") or ""), "管理员列表应只给 apikey_masked")
+    assert_true(created not in json.dumps(d3), "管理员列表不得泄露完整 MCP Key")
+
+    # 删除后就查不到了
+    kid = k.get("id")
+    code, _ = s.post("/api/apikeys/delete", {"id": str(kid)}, token=tok)
+    assert_eq(code, 200, "删除 Key 应成功")
+    assert_eq(len(s.get("/api/apikeys", tok)[1].get("keys") or []), 0, "删除后列表应为空")
 
 
 # ---------------------------------------------------------------- 运行

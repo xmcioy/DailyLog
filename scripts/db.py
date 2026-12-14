@@ -257,8 +257,12 @@ class Conn:
 
     def execute(self, sql, params=None):
         if self.engine == "mysql":
+            # executescript 按 ";" 切分后，语句可能带着前导 "--" 注释；
+            # 匹配前先剥掉注释行，否则 CREATE INDEX / PRAGMA 会漏匹配直发 MySQL 报 1064。
+            probe = "\n".join(l for l in sql.splitlines()
+                              if not l.strip().startswith("--")).strip()
             # CREATE INDEX IF NOT EXISTS: MySQL 不支持，先查存在性
-            m = _CREATE_INDEX_RE.match(sql.strip())
+            m = _CREATE_INDEX_RE.match(probe)
             if m:
                 unique, idx_name, table, cols = m.groups()
                 cur = self._conn.cursor()
@@ -277,7 +281,7 @@ class Conn:
                 self._conn.commit()
                 return Cursor(cur)
             # PRAGMA table_info(T) -> information_schema
-            pm = re.fullmatch(r"\s*PRAGMA\s+table_info\((\w+)\)\s*", sql)
+            pm = re.fullmatch(r"\s*PRAGMA\s+table_info\((\w+)\)\s*", probe)
             if pm:
                 table = pm.group(1)
                 cur = self._conn.cursor()

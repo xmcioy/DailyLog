@@ -271,7 +271,7 @@ def t_upload_images(api, args):
         paths = [paths]
     if not paths:
         raise RuntimeError("缺少 paths（本地图片绝对路径数组）")
-    blobs = []
+    blobs, names = [], []
     for p in paths:
         f = Path(p).expanduser()
         if not f.is_file():
@@ -279,8 +279,10 @@ def t_upload_images(api, args):
         if f.stat().st_size > 15 * 1024 * 1024:
             raise RuntimeError(f"图片过大（>15MB）: {p}")
         blobs.append(base64.b64encode(f.read_bytes()).decode())
+        names.append(f.name)  # 原始文件名：HEIC 转 JPEG 后仍能看出原图叫什么
     res = api("POST", "/images", {
         "images": blobs,
+        "filenames": names,
         "purchase_date": args.get("purchase_date"),
         "name": args.get("name"),
     }, timeout=120)

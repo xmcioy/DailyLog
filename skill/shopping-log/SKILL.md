@@ -71,7 +71,7 @@ description: 记录老板的购物信息到本地购物知识库。触发场景�
    ```
 3. **严禁**把多个口味压进同一个 `nutrition`：不得出现 `香辣味_每100克`、`flavor2`、`烧烤味_蛋白质` 这类自造嵌套键（服务端会尝试拆到 `flavors` 并告警，但数值语义可能丢失）。也不得只记"主口味"而丢掉其它口味。
 4. 每个口味的营养表各自做能量反算自洽校验（4×蛋白+9×脂肪+4×碳水≈kcal×4.184），不可用 A 口味的数值套给 B 口味。
-5. 健康分由服务端按口味逐一计算，商品分取**最低分口味**，`health_reason` 注明哪个口味最低；不要自己算分传参（非管理员传的 `health_score` 会被直接丢弃重算）。
+5. 健康分由服务端统一计算（GB 28050 NRV 口径），同款多口味会按 `product_group` 对齐：完整资料口味各自算分取最低作代表，缺表口味继承并注明来源。**不要自己算分传参**（非管理员传的 `health_score` 会被丢弃重算）。缺某口味的营养表或配料表会导致该口味被封顶并继承同组分，属数据缺口，应补齐而不是调分。
 6. 单口味商品：可只填 `flavor_name` 或不填，**不要**为凑格式造 `flavors`。
 7. 录入后 `get_item(id)` 回读，确认 `flavors` 长度 = 口味数且每项都有 `nutrition` + `ingredients`；缺项视为录入未完成。
 
@@ -175,7 +175,7 @@ images: [<MCP 返回的图片路径>]
 
 | 现象 | 原因 | 处理 |
 |---|---|---|
-| MCP 401 / 鉴权失败 | Bearer 用的不是 apikey，或 apikey 被主动重置 | 查库 `SELECT apikey FROM users WHERE username=...` 覆盖 MCP 配置的 Bearer；**不要取 token**（token 每次登录轮换，取它必然反复 401）；勿重装 |
+| MCP 401 / `invalid_apikey` | Bearer 填的不是 apikey（例如填了登录 token），或 apikey 被主动重置 | **立即停止，不要重试、不要重装、不要反复调 `mcp_enable`**——重试 100 次也不会好，只会白烧 token。直接告诉用户「apikey 无效，请提供新的 API Key」，拿到新值后写入 MCP 配置 `SHOPLOG_APIKEY` / `Authorization: Bearer` 并重连。（参考值：查库 `SELECT apikey FROM users WHERE username=...`；**绝不能用 token**——token 每次登录轮换，用它必然反复 401） |
 | `update_item` 返回 ok 但字段没变 | 旧版扩展字段更新缺陷（已修） | 重跑 `update_item`；仍不生效再 `get_item` 核对 |
 | 记录显示「其他」/营养配料规格空白 | 录入时 `category` 为空或不在枚举（CAT_TO_EXT 路由失配，扩展表没建行） | `update_item(id=..., category="食物")` 改对分类后服务端会重算健康分并自动补建扩展表行（0.6.21 起，仅改分类也会补行），随后用 `update_item` 补真实字段；MCP 现已拒绝空分类 |
 | 页面营养表空白 | 键名非标准 / nutrition 曾传成字符串被存 null | 用 `update_item` 以**标准键对象**重传，`get_item` 回读确认 |

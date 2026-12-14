@@ -20,7 +20,10 @@ import shop  # 复用低耦合分表路由与扩展表定义
 
 ROOT = Path(__file__).resolve().parent.parent
 DB_PATH = ROOT / "data" / "shopping.db"
-SITE_DIR = ROOT / "site"
+# 站点目录默认跟源码走（生产：project/ShoppingLog/site 由 nginx 直出）。
+# SHOPLOG_SITE_DIR 用于隔离非生产实例（如 run_tests 起的临时服务）——
+# 否则测试写入触发的重建会覆盖真实 site/data.js，把线上数据刷成测试数据。
+SITE_DIR = Path(os.environ.get("SHOPLOG_SITE_DIR") or (ROOT / "site"))
 DATA_JS = SITE_DIR / "data.js"
 
 JSON_FIELDS = ("images", "nutrition", "flavors")

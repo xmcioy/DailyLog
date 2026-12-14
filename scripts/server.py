@@ -40,6 +40,7 @@ import mimetypes
 import os
 import re
 import secrets
+import uuid
 import subprocess
 import sys
 import tempfile
@@ -51,6 +52,7 @@ from pathlib import Path
 import db
 import shop  # 复用分表路由 / 图片归档 / 行转换
 import local_ocr
+import health_group
 import health_score
 import mcp_tools
 import version as version_info  # 版本号唯一来源：仓库根 VERSION 文件
@@ -126,8 +128,8 @@ def bootstrap_admin(conn):
     token = secrets.token_hex(TOKEN_BYTES)
     conn.execute(
         "INSERT INTO users (username, password_hash, display_name, token, is_admin, "
-        "is_active, created_at) VALUES (?,?,?,?,1,1,datetime('now','localtime'))",
-        (username, hash_password(password), username, token),
+        "is_active, created_at) VALUES (?,?,?,?,1,1,?)",
+        (username, hash_password(password), username, token, now_str()),
     )
     conn.commit()
     # 落盘一份，方便从部署脚本 / 容器日志里找不到时回查
@@ -353,20 +355,77 @@ def token_from_request(handler) -> str | None:
     return m.group(1) if m else None
 
 
-def get_user(handler):
-    token = token_from_request(handler)
-    if not token:
+def bearer_from_request(handler) -> str | None:
+    """只取 Authorization: Bearer 的值（MCP / CLI / skill 的通道）。"""
+    auth = handler.headers.get("Authorization", "")
+    if auth.lower().startswith("bearer "):
+        return auth.split(" ", 1)[1].strip()
+    return None
+
+
+def cookie_from_request(handler) -> str | None:
+    """只取网页会话 Cookie 的值（浏览器通道）。"""
+    cookies = handler.headers.get("Cookie", "")
+    m = re.search(rf"{COOKIE_NAME}=([^;]+)", cookies)
+    return m.group(1) if m else None
+
+
+# 401 文案：必须让调用方（含 AI 客户端）一眼看清是「该换 apikey 了」，
+# 而不是笼统的「未登录」，否则客户端会拿登录 token 反复重试，白烧 token。
+ERR_INVALID_APIKEY = (
+    "API Key 无效：Bearer 必须填网页「设置 → API Key」里的长期 apikey，"
+    "不能用登录 token（token 每次登录都会轮换）。"
+    "请让用户提供新的 apikey 后填入 MCP 配置，不要重复重试。"
+)
+
+
+def get_user(handler, apikey_only=False):
+    """解析请求身份（0.6.32）。
+
+    两个凭据各走各的通道，不再互相顶替：
+    - Cookie：只认 users.token（网页会话）
+    - Bearer：默认先认 users.token（兼容既有脚本用登录 token 调 REST），
+      未命中再认 users.apikey；`apikey_only=True` 时**只认 apikey**。
+
+    MCP 端点（/api/mcp）强制 apikey_only：它的调用方是 AI 客户端 / 长期脚本，
+    一旦填了会随登录轮换的 token，就会出现「时好时坏 401」并让人分不清
+    到底是 apikey 错还是服务挂了。
+    """
+    cookie_token = cookie_from_request(handler)
+    bearer_token = bearer_from_request(handler)
+    if not cookie_token and not bearer_token:
         return None
     conn = connect()
     try:
-        # 先按登录会话 token 查（网页 Cookie / 登录返回的 token）。
-        # 未命中再按长期 apikey 查（MCP / CLI / skill 的静态 Bearer）——
-        # apikey 不随登录轮换，MCP 因此不会再被重新登录踢下线。
-        u = conn.execute("SELECT * FROM users WHERE token=?", (token,)).fetchone()
-        if not u:
-            u = conn.execute(
-                "SELECT * FROM users WHERE apikey=? AND apikey IS NOT NULL AND apikey<>''",
-                (token,)).fetchone()
+        u = None
+        if cookie_token:
+            u = conn.execute("SELECT * FROM users WHERE token=?", (cookie_token,)).fetchone()
+        if u is None and bearer_token:
+            if not apikey_only:
+                u = conn.execute("SELECT * FROM users WHERE token=?", (bearer_token,)).fetchone()
+            if u is None:
+                # 0.6.35：新表优先——一个用户可持有多把 UUID key，页面可增删
+                try:
+                    _ak = conn.execute(
+                        "SELECT user_id FROM mcp_apikeys WHERE api_key=? AND is_active=1",
+                        (bearer_token,)).fetchone()
+                except Exception:
+                    _ak = None   # 老库还没建 mcp_apikeys，退回旧字段
+                if _ak is not None:
+                    u = conn.execute("SELECT * FROM users WHERE id=?",
+                                     (_ak[0] if not isinstance(_ak, dict) else _ak["user_id"],)).fetchone()
+                    if u is not None:
+                        try:
+                            conn.execute("UPDATE mcp_apikeys SET last_used=? WHERE api_key=?",
+                                         (now_str(), bearer_token))
+                            conn.commit()
+                        except Exception:
+                            pass
+            if u is None:
+                # 兼容旧值：users.apikey（自助重置接口仍会轮换它）
+                u = conn.execute(
+                    "SELECT * FROM users WHERE apikey=? AND apikey IS NOT NULL AND apikey<>''",
+                    (bearer_token,)).fetchone()
     finally:
         conn.close()
     if not u:
@@ -384,7 +443,29 @@ def require_user(fn):
     def wrapper(handler, *args, **kwargs):
         user = get_user(handler)
         if not user:
-            return handler._send(401, {"ok": False, "error": "未登录或 Token 无效"})
+            return handler._send(401, {"ok": False,
+                                       "error": "未登录或凭据无效：网页请用 Cookie 登录，"
+                                                "脚本请用 Authorization: Bearer <apikey>"})
+        return fn(handler, user, *args, **kwargs)
+    return wrapper
+
+
+def require_mcp_user(fn):
+    """MCP 专用：Bearer 必须是长期 apikey。
+
+    401 时把原因说死（apikey 错/缺），并明确告诉调用方「别重试、要新 key」——
+    AI 客户端看到 HttpError 只会反复重连，含糊文案等于让它无限烧 token。
+    """
+    def wrapper(handler, *args, **kwargs):
+        user = get_user(handler, apikey_only=True)
+        if not user:
+            if bearer_from_request(handler):
+                return handler._send(401, {"ok": False,
+                                           "error": ERR_INVALID_APIKEY,
+                                           "error_code": "invalid_apikey"})
+            return handler._send(401, {"ok": False,
+                                       "error": "MCP 需要 Authorization: Bearer <apikey>",
+                                       "error_code": "missing_apikey"})
         return fn(handler, user, *args, **kwargs)
     return wrapper
 
@@ -1136,13 +1217,32 @@ def _load_images(raw):
         return []
 
 
-def save_uploaded_images(imgs, purchase_date=None, name=None):
-    """把 base64 图片解码、归档到 images/YYYY-MM/，返回相对路径列表。"""
+# 临时图片文件的后缀：按真实字节给，Vision/sips 这类系统工具才不挑食
+_FMT_TMP_EXT = {"jpeg": ".jpg", "png": ".png", "webp": ".webp", "gif": ".gif",
+                "bmp": ".bmp", "tiff": ".tiff", "heic": ".heic", "avif": ".avif"}
+
+
+def _tmp_image_path(raw_bytes, tag, idx):
+    """把 base64 解出来的字节写成临时文件，后缀跟着真实格式走（认不出才用 .img）。"""
+    from shop import sniff_image_format
+    ext = _FMT_TMP_EXT.get(sniff_image_format(raw_bytes) or "", ".img")
+    tmp = Path(tempfile.gettempdir()) / f"shoppinglog_{tag}_{secrets.token_hex(8)}_{idx}{ext}"
+    tmp.write_bytes(raw_bytes)
+    return tmp
+
+
+def save_uploaded_images(imgs, purchase_date=None, name=None, report=None, filenames=None):
+    """把 base64 图片解码、归档到 images/YYYY-MM/，返回相对路径列表。
+
+    HEIC/HEIF 由 shop.store_images 按真实字节转成 JPEG 后落盘（扩展名 .jpg）；
+    report 传入 list 时会带回每张图的处理说明，供接口向前端提示；
+    filenames 是前端一并传来的原始文件名（与 imgs 同序，可缺省）。
+    """
     import datetime as _dt
     pdate = purchase_date or _dt.date.today().isoformat()
     if not re.match(r"^\d{4}-\d{2}-\d{2}$", str(pdate)):
         pdate = _dt.date.today().isoformat()
-    tmp_paths = []
+    tmp_paths, src_names = [], []
     try:
         for i, raw in enumerate(imgs):
             if not isinstance(raw, str):
@@ -1155,16 +1255,18 @@ def save_uploaded_images(imgs, purchase_date=None, name=None):
                 continue
             if not img_bytes:
                 continue
-            tmp = Path(tempfile.gettempdir()) / f"shoppinglog_img_{secrets.token_hex(8)}_{i}.img"
-            tmp.write_bytes(img_bytes)
-            tmp_paths.append(tmp)
+            tmp_paths.append(_tmp_image_path(img_bytes, "img", i))
+            src_names.append(filenames[i] if isinstance(filenames, list)
+                             and i < len(filenames) else "")
         if not tmp_paths:
             return []
         return shop.store_images([str(t) for t in tmp_paths], pdate,
-                                 str(name or "未识别商品")[:200])
+                                 str(name or "未识别商品")[:200], report=report,
+                                 src_names=src_names)
     finally:
         for t in tmp_paths:
             t.unlink(missing_ok=True)
+
 
 
 # --------------------------------------------------------------------------
@@ -1172,7 +1274,9 @@ def save_uploaded_images(imgs, purchase_date=None, name=None):
 # --------------------------------------------------------------------------
 class Handler(BaseHTTPRequestHandler):
     def _send(self, code, payload, extra_headers=None):
-        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        # default=str：MySQL 后端会把 DATETIME 返回成 datetime 对象，直接 dumps 会 TypeError
+        # （SQLite 下是字符串，测不出来）；统一兜底保证双后端行为一致。
+        body = json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
@@ -1220,6 +1324,8 @@ class Handler(BaseHTTPRequestHandler):
             self._handle_public_image()
         elif path == "/api/settings":
             self._handle_settings_get()
+        elif path == "/api/apikeys":
+            self._handle_apikeys_list()
         elif path == "/api/users":
             self._handle_users_list()
         else:
@@ -1474,7 +1580,19 @@ class Handler(BaseHTTPRequestHandler):
         self._send(200, {"ok": True, "users": users, "bin": only_bin})
 
     # ---------------- POST ----------------
+    # 请求体上限（0.6.38）：/api/images 走 base64，手机 HEIC 原图 3~8MB，base64 后膨胀约 1.33 倍。
+    # nginx 侧也配了 client_max_body_size，这里再兜底一道，避免超大 body 直接撑爆内存。
+    MAX_BODY_BYTES = 64 * 1024 * 1024
+
     def do_POST(self):
+        try:
+            _clen = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            _clen = 0
+        if _clen > self.MAX_BODY_BYTES:
+            self._send(413, {"ok": False, "error":
+                             "图片太大（%.1fMB），请压缩后再上传" % (_clen / 1048576.0)})
+            return
         path = self.path.split("?", 1)[0]
         if path == "/api/register":
             self._handle_register()
@@ -1512,6 +1630,10 @@ class Handler(BaseHTTPRequestHandler):
             self._handle_change_password()
         elif path == "/api/token":
             self._handle_reset_token()
+        elif path == "/api/apikeys":
+            self._handle_apikeys_create()
+        elif path == "/api/apikeys/delete":
+            self._handle_apikeys_delete()
         elif path in ("/api/users/active", "/api/users/admin", "/api/users/password",
                       "/api/users/delete", "/api/users/restore", "/api/users/purge"):
             self._handle_user_admin(path.rsplit("/", 1)[-1])
@@ -1544,8 +1666,8 @@ class Handler(BaseHTTPRequestHandler):
             apikey = secrets.token_hex(TOKEN_BYTES)
             cur = conn.execute(
                 "INSERT INTO users (username, password_hash, display_name, token, apikey, is_admin, created_at) "
-                "VALUES (?,?,?,?,?,0,datetime('now','localtime'))",
-                (username, hash_password(password), username, token, apikey, ),
+                "VALUES (?,?,?,?,?,0,?)",
+                (username, hash_password(password), username, token, apikey, now_str()),
             )
             conn.commit()
         finally:
@@ -1665,6 +1787,8 @@ class Handler(BaseHTTPRequestHandler):
             psql, pvals = build_purchase_sql(user["id"], item_id, body)
             conn.execute(psql, pvals)
             conn.commit()
+            # 同款多口味：新记录若属某分组，按组内完整资料口径对齐（缺表成员继承代表分）
+            health_group.align_one(conn, item_id)
             hs_row = conn.execute(
                 "SELECT health_score, health_level FROM items WHERE id=?",
                 (item_id,)).fetchone()
@@ -1811,6 +1935,8 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 ext_update(conn, item_id, eff_cat, body)
             conn.commit()
+            # 改了某个口味的营养/配料后，同组其它缺表成员的继承分要跟着变
+            health_group.align_one(conn, item_id)
         finally:
             conn.close()
         if removed_files:
@@ -1930,8 +2056,7 @@ class Handler(BaseHTTPRequestHandler):
                     continue
                 if not img_bytes:
                     continue
-                tmp = Path(tempfile.gettempdir()) / f"shoppinglog_ocr_{secrets.token_hex(8)}_{i}.img"
-                tmp.write_bytes(img_bytes)
+                tmp = _tmp_image_path(img_bytes, "ocr", i)
                 temp_paths.append(tmp)
                 targets.append(tmp)
             if not targets:
@@ -1972,7 +2097,8 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 b64_items.append(raw)
 
-        tmp_paths = []
+        filenames = body.get("filenames") or []
+        tmp_paths, tmp_names = [], []
         try:
             for i, raw in enumerate(b64_items):
                 if not isinstance(raw, str):
@@ -1985,9 +2111,9 @@ class Handler(BaseHTTPRequestHandler):
                     continue
                 if not img_bytes:
                     continue
-                tmp = Path(tempfile.gettempdir()) / f"shoppinglog_upload_{secrets.token_hex(8)}_{i}.img"
-                tmp.write_bytes(img_bytes)
-                tmp_paths.append(tmp)
+                tmp_paths.append(_tmp_image_path(img_bytes, "upload", i))
+                tmp_names.append(filenames[i] if isinstance(filenames, list)
+                                 and i < len(filenames) else "")
             if not tmp_paths and not pre_paths:
                 return self._send(400, {"ok": False, "error": "图片解码失败或内容为空"})
 
@@ -2036,16 +2162,17 @@ class Handler(BaseHTTPRequestHandler):
             fields.setdefault("ingredients", ocr.get("ingredients"))
 
             # 5) 图片归档（运行目录 images/<日期>/）；已归档的直接沿用
-            stored = shop.store_images([str(t) for t in tmp_paths], pdate, name) if tmp_paths else []
+            stored = shop.store_images([str(t) for t in tmp_paths], pdate, name,
+                                       src_names=tmp_names) if tmp_paths else []
             images = pre_paths + stored
             fields["images"] = json.dumps(images, ensure_ascii=False)
 
             # 6) 营养与健康评分结果随记录保存
             if ocr.get("nutrition"):
                 fields["nutrition"] = json.dumps(ocr["nutrition"], ensure_ascii=False)
-            fields["health_score"] = hs["score"]
-            fields["health_level"] = hs["level"]
-            fields["health_reason"] = hs["summary"]
+            # 没营养也没配料时 score_food 返回 None：不能硬取 hs["score"]，
+            # 否则一张没有营养表的照片（拍货架、拍条码）会让整个上传 500
+            apply_health(fields, hs)
 
             conn = connect()
             try:
@@ -2063,7 +2190,8 @@ class Handler(BaseHTTPRequestHandler):
                 "record": {
                     "name": name, "category": fields.get("category"),
                     "brand": fields.get("brand"), "price": fields.get("price"),
-                    "health_score": hs["score"], "health_level": hs["level"],
+                    "health_score": fields.get("health_score"),
+                    "health_level": fields.get("health_level"),
                 },
                 "ocr": {
                     "fields": {k: v for k, v in ocr.items() if k != "ocr_text"},
@@ -2089,10 +2217,21 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(400, {"ok": False, "error": "缺少 images"})
         if len(imgs) > 20:
             return self._send(400, {"ok": False, "error": "单次最多 20 张图片"})
-        saved = save_uploaded_images(imgs, body.get("purchase_date"), body.get("name"))
+        report = []
+        saved = save_uploaded_images(imgs, body.get("purchase_date"), body.get("name"), report,
+                                     body.get("filenames"))
         if not saved:
             return self._send(400, {"ok": False, "error": "图片解码失败或内容为空"})
-        self._send(200, {"ok": True, "images": saved})
+        payload = {"ok": True, "images": saved}
+        converted = [r for r in report if r.get("action") == "converted"]
+        unconverted = [r["path"] for r in report if r.get("action") == "kept_original"]
+        if converted:
+            # HEIC/HEIF 转 JPEG 的张数：前端用来提示「已自动转换」
+            payload["converted"] = len(converted)
+        if unconverted:
+            # 转码失败、按原格式保留下来的文件（扩展名如实是 .heic/.avif）
+            payload["unconverted"] = unconverted
+        self._send(200, payload)
 
     # ---- 删除单张图片 ----
     @require_user
@@ -2234,7 +2373,7 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 return {"ok": False, "error": f"HTTP {e.code}: {body[:200]}"}
 
-    @require_user
+    @require_mcp_user
     def _handle_mcp(self, user):
         """MCP JSON-RPC 入口。
 
@@ -2303,6 +2442,27 @@ class Handler(BaseHTTPRequestHandler):
         self._send(200, {"ok": True, "token": new_token, "apikey": new_apikey}, extra_headers={
             "Set-Cookie": f"{COOKIE_NAME}={new_token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={COOKIE_MAX_AGE}",
         })
+
+    # ---- MCP API Key 管理（一用户多把，UUID4）----
+    @require_user
+    def _handle_apikeys_list(self, user):
+        self._send(200, {"ok": True, "keys": list_mcp_keys(user["id"])})
+
+    @require_user
+    def _handle_apikeys_create(self, user):
+        body = self._read_json() or {}
+        key, name = create_mcp_key(user["id"], body.get("name"))
+        # 明文在此返回；同时列表（/api/apikeys）也给完整值，网页可随时查看与复制
+        self._send(200, {"ok": True, "api_key": key, "name": name,
+                         "note": "已创建，可随时在列表查看并复制完整 Key"})
+
+    @require_user
+    def _handle_apikeys_delete(self, user):
+        body = self._read_json() or {}
+        ok, msg = delete_mcp_key(user["id"], body.get("id"))
+        if not ok:
+            return self._send(400, {"ok": False, "error": msg})
+        self._send(200, {"ok": True, "message": msg})
 
     # ---- 管理员：用户管理（启停 / 设管理员 / 重置密码 / 删除） ----
     @require_user
@@ -2373,8 +2533,8 @@ class Handler(BaseHTTPRequestHandler):
                     if n <= 1:
                         return self._send(400, {"ok": False, "error": "至少保留一名管理员"})
                 conn.execute(
-                    "UPDATE users SET deleted_at=datetime('now','localtime'), is_active=0, "
-                    "token=? WHERE id=?", (secrets.token_hex(TOKEN_BYTES), target_id))
+                    "UPDATE users SET deleted_at=?, is_active=0, "
+                    "token=? WHERE id=?", (now_str(), secrets.token_hex(TOKEN_BYTES), target_id))
                 conn.commit()
                 return self._send(200, {"ok": True, "id": target_id, "deleted": True})
 
@@ -2428,6 +2588,88 @@ def mask_key(k: str) -> str:
     if not k:
         return ""
     return k[:5] + "***" + k[-4:] if len(k) > 12 else "***"
+
+
+def now_str():
+    """跨后端统一的时间字面量 'YYYY-MM-DD HH:MM:SS'（SQLite / MySQL 同格式）。
+
+    业务 SQL 一律用 ? 传本值：SQLite 的 datetime('now','localtime') 与 MySQL 的
+    NOW() 属于方言，写进 SQL 就只能靠 db.py 翻译；改用参数后同一份 SQL 两库通用。
+    """
+    return __import__("datetime").datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+# ---- MCP API Key（mcp_apikeys，UUID4；0.6.35）----
+# 与 users.apikey 解耦：一个用户可持有多把 key，网页可增删；落库持久，重启不丢。
+# 与 UtilityLog 采用**同一套表结构、同一套接口语义**。
+
+def _fmt_dt(v):
+    """DB 时间列 -> 字符串（MySQL 返回 datetime，json 不可直接序列化）"""
+    if v is None:
+        return None
+    return v.strftime("%Y-%m-%d %H:%M:%S") if hasattr(v, "strftime") else str(v)
+
+
+def list_mcp_keys(user_id):
+    """本人 Key 列表：返回**完整明文** api_key（网页需要可复制，不再"仅创建时可见"）。
+
+    安全边界：本函数只按 user_id 查本人数据，仅供 GET /api/apikeys（登录态、本人）
+    调用；管理员查看他人资料的脱敏逻辑在 _handle_users_list 内独立实现（用
+    mask_key），不经过这里，因此不受影响。
+    """
+    conn = connect()
+    try:
+        rows = conn.execute(
+            "SELECT id, name, api_key, is_active, created_at, last_used FROM mcp_apikeys "
+            "WHERE user_id=? ORDER BY id DESC", (user_id,)).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            full = d.get("api_key") or ""
+            out.append({
+                "id": d.get("id"),
+                "name": d.get("name") or "",
+                "api_key": full,
+                "prefix": mask_key(full),
+                "is_active": int(d.get("is_active") or 0),
+                "created_at": _fmt_dt(d.get("created_at")),
+                "last_used": _fmt_dt(d.get("last_used")),
+            })
+        return out
+    finally:
+        conn.close()
+
+
+def create_mcp_key(user_id, name=None):
+    key = str(uuid.uuid4())
+    name = (name or "").strip()[:64] or ("key-" + key[:8])
+    conn = connect()
+    try:
+        conn.execute(
+            "INSERT INTO mcp_apikeys(user_id, name, api_key, is_active, created_at) "
+            "VALUES (?,?,?,1,?)", (user_id, name, key, now_str()))
+        conn.commit()
+    finally:
+        conn.close()
+    return key, name
+
+
+def delete_mcp_key(user_id, key_id):
+    try:
+        key_id = int(key_id)
+    except (TypeError, ValueError):
+        return False, "缺少有效 id"
+    conn = connect()
+    try:
+        row = conn.execute("SELECT id FROM mcp_apikeys WHERE id=? AND user_id=?",
+                           (key_id, user_id)).fetchone()
+        if row is None:
+            return False, "Key 不存在或无权操作"
+        conn.execute("DELETE FROM mcp_apikeys WHERE id=? AND user_id=?", (key_id, user_id))
+        conn.commit()
+    finally:
+        conn.close()
+    return True, "已删除"
 
 
 def main():

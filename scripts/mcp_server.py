@@ -42,11 +42,20 @@ API_TOKEN = os.environ.get("SHOPLOG_APIKEY") or os.environ.get("SHOPLOG_API_TOKE
 MCP_PATH = "/api/mcp"
 
 
+class AuthError(RuntimeError):
+    """鉴权类失败（apikey 缺失 / 401）。
+
+    单独成类，便于上层与客户端区分「该换 apikey 了」和「服务没起」：
+    前者要用户给新 key，重试 100 次也不会好。
+    """
+
+
 def post(payload, timeout=180):
     """把一条 JSON-RPC 消息转发给服务进程。返回 (status, body_text)。"""
     if not API_TOKEN:
-        raise RuntimeError(
-            "缺少 SHOPLOG_APIKEY。请在 MCP 配置里填网页「设置 → API Key」的值。"
+        raise AuthError(
+            "缺少 SHOPLOG_APIKEY：请在 MCP 配置里填网页「设置 → API Key」的长期 apikey"
+            "（不是登录 token）。请让用户提供 apikey 后再重试，不要反复重连。"
         )
     data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(API_URL + MCP_PATH, data=data, method="POST")
@@ -58,10 +67,20 @@ def post(payload, timeout=180):
             return resp.status, resp.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
         body = e.read().decode("utf-8", "replace")
+        detail = body
         try:
             detail = json.loads(body).get("error") or body
         except Exception:
-            detail = body
+            pass
+        # 401 = apikey 错 / 被重置。必须点名 apikey 并明确「不要再试」，
+        # 否则上层（AI 客户端）会拿登录 token 反复重试，白白烧 token。
+        if e.code == 401:
+            raise AuthError(
+                "apikey 无效（HTTP 401）。Bearer 必须填网页「设置 → API Key」里的长期 "
+                "apikey，不是登录 token（登录 token 每次登录都会轮换）。"
+                "请让用户提供新的 apikey，更新 MCP 配置并重连；在此之前不要重试。"
+                f" 服务端说明：{detail}"
+            )
         raise RuntimeError(f"HTTP {e.code}: {detail}")
     except urllib.error.URLError as e:
         raise RuntimeError(

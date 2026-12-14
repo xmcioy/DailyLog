@@ -21,6 +21,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import db            # noqa: E402
+import health_group  # noqa: E402
 import health_score  # noqa: E402
 import shop          # noqa: E402
 
@@ -54,6 +55,7 @@ def main():
         f"{ext_cols} FROM items {joins} ORDER BY items.id").fetchall()
 
     changed = skipped = cleared = 0
+    preview = {}   # {id: (score, summary)} 供分组对齐预演使用
     for r in rows:
         d = shop.merged_dict(r)   # 扩展字段带表前缀别名，必须先拍平
         cur = d.get("health_score")
@@ -73,7 +75,12 @@ def main():
             else:
                 skipped += 1
             continue
-        hs = health_score.score_food(nut, ing)
+        # 品类路由必须走统一入口：非食品（美妆/日化等）走 score_cosmetic
+        hs = health_score.score_by_category(nut, ing, d.get("category"))
+        if not hs:
+            skipped += 1
+            continue
+        preview[d["id"]] = (hs["score"], hs["summary"])
         changed += 1
         tag = "DRY " if args.dry_run else ""
         print(f"{tag}#{d['id']} {str(d.get('name'))[:24]:<24} "
@@ -83,11 +90,17 @@ def main():
             conn.execute(
                 "UPDATE items SET health_score=?, health_level=?, health_reason=? WHERE id=?",
                 (hs["score"], hs["level"], hs["summary"], d["id"]))
+    # 同款多口味对齐：完整资料口味代表整组，缺表成员继承（消除同款跳档）
+    aligned = health_group.align_groups(conn, dry_run=args.dry_run, overrides=preview)
+    for iid, old, new in aligned:
+        print(f"{'DRY ' if args.dry_run else ''}ALIGN #{iid} 同款多口味对齐 {old if old is not None else 'NULL'} → {new}")
+
     if not args.dry_run:
         conn.commit()
     conn.close()
 
-    print(f"[recalc] 完成：重算 {changed} 条，跳过 {skipped} 条，清除 {cleared} 条"
+    print(f"[recalc] 完成：重算 {changed} 条，跳过 {skipped} 条，清除 {cleared} 条，"
+          f"分组对齐 {len(aligned)} 条"
           + ("（dry-run，未写库）" if args.dry_run else ""))
 
 

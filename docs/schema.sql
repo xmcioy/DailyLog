@@ -144,3 +144,24 @@ CREATE TABLE IF NOT EXISTS electronics_items (
     item_id INTEGER PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
     model TEXT, specs TEXT, warranty TEXT, serial TEXT
 );
+
+-- ---------------------------------------------------------------------------
+-- MCP / CLI 长期 API Key（0.6.33）
+--   独立于 users.apikey 的权威存储：UUID4 格式，服务重启 / 数据迁移后不丢。
+--   鉴权顺序：users.apikey（兼容旧值）→ mcp_apikeys.api_key（新增）。
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS mcp_apikeys (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    name VARCHAR(64) NOT NULL,
+    api_key VARCHAR(64) NOT NULL UNIQUE,
+    is_active INTEGER NOT NULL DEFAULT 1,
+    -- 时间列用 DATETIME + CURRENT_TIMESTAMP：该组合 SQLite 与 MySQL 都接受（MySQL 下
+    -- TEXT 不允许带默认值）。业务写入一律由应用层传 'YYYY-MM-DD HH:MM:SS' 参数，
+    -- 默认值仅作兜底，因此不依赖任何方言函数（NOW() / datetime('now')）。
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    last_used DATETIME
+);
+-- api_key 的唯一约束由列上的 UNIQUE 承担（MySQL 侧自动命名 uq_mcp_apikeys_key，
+-- SQLite 侧为 sqlite_autoindex），不要重复建同名索引，否则 MySQL 会多一个冗余唯一索引。
+CREATE INDEX IF NOT EXISTS idx_mcp_apikeys_user ON mcp_apikeys(user_id);

@@ -20,12 +20,14 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import unicodedata
 from datetime import datetime, date, timedelta
 from pathlib import Path
 
 import db
+import health_group
 import health_score
 
 ROOT = Path(os.environ.get("SHOPLOG_ROOT", Path(__file__).resolve().parent.parent))
@@ -356,27 +358,232 @@ def safe_name(text, maxlen=24):
     return out or "item"
 
 
-def store_images(paths, purchase_date, name):
-    """把图片复制到 images/YYYY-MM/ 下，返回相对 ROOT 的路径列表"""
+# --------------------------------------------------------------------------
+# 图片格式嗅探与 HEIC/HEIF 转码
+# --------------------------------------------------------------------------
+# 归档时不能信扩展名：上传链路（base64 → 临时文件）拿到的临时名是 .img，
+# 原名也可能是手机导出的 .HEIC / 微信存的 .jpg（其实是 HEIC 字节）。
+# 一律按文件头字节判断真实格式：
+#   - 真 HEIC/HEIF → 先转成 JPEG 再落盘，扩展名 .jpg（浏览器 <img> 能显示、OCR 能读）
+#   - 转码失败     → 保留 .heic 原字节，绝不把 HEIC 伪装成 .jpg
+SNIFF_EXT = {"jpeg": ".jpg", "png": ".png", "webp": ".webp",
+             "gif": ".gif", "bmp": ".bmp", "tiff": ".tiff"}
+# ISO-BMFF 里 ftyp 主品牌属于 HEIF 家族的都算 HEIC/HEIF
+HEIF_BRANDS = (b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis",
+               b"hevm", b"hevs", b"mif1", b"msf1", b"mif2")
+IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".webp", ".gif",
+              ".heic", ".heif", ".bmp", ".tif", ".tiff")
+
+
+def sniff_image_format(src, n=32):
+    """按文件头字节判断真实图片格式，认不出返回 None。
+
+    src 可以是路径，也可以是 bytes（调用方往往已经拿到原始字节）。
+    返回 'jpeg'/'png'/'webp'/'gif'/'bmp'/'tiff'/'heic'/'avif'。
+    """
+    if isinstance(src, (bytes, bytearray)):
+        head = bytes(src[:n])
+    else:
+        try:
+            with open(src, "rb") as f:
+                head = f.read(n)
+        except (OSError, TypeError):
+            return None
+    if head.startswith(b"\xff\xd8\xff"):
+        return "jpeg"
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "webp"
+    if head[:6] in (b"GIF87a", b"GIF89a"):
+        return "gif"
+    if head[:2] == b"BM":
+        return "bmp"
+    if head[:4] in (b"II*\x00", b"MM\x00*"):
+        return "tiff"
+    if head[4:8] == b"ftyp":
+        brand = head[8:12]
+        if brand in (b"avif", b"avis"):
+            return "avif"
+        if brand in HEIF_BRANDS:
+            return "heic"
+    # 少数导出工具会在最前面塞 free/skip 盒，ftyp 不在固定偏移：往前 16 字节内再找一次
+    idx = head.find(b"ftyp")
+    if 0 <= idx <= 16 and idx + 8 <= len(head):
+        brand = head[idx + 4:idx + 8]
+        if brand in (b"avif", b"avis"):
+            return "avif"
+        if brand in HEIF_BRANDS:
+            return "heic"
+    return None
+
+
+_HEIF_PIL = None
+
+
+def _pil_with_heif():
+    """惰性加载 Pillow + pillow-heif 并注册解码器；不可用返回 None。
+
+    只加载一次：macOS 上没装 pillow-heif 也能跑（后面还有 sips 兜底）。
+    """
+    global _HEIF_PIL
+    if _HEIF_PIL is None:
+        try:
+            from PIL import Image, ImageOps
+            import pillow_heif
+            pillow_heif.register_heif_opener()
+            _HEIF_PIL = (Image, ImageOps)
+        except Exception as e:
+            print(f"[warn] pillow-heif 不可用，HEIC 转码改用系统工具: {e}", file=sys.stderr)
+            _HEIF_PIL = False
+    return _HEIF_PIL or None
+
+
+def convert_heic_to_jpeg(src, dest, quality=90):
+    """把 HEIC/HEIF（或 AVIF）转成 JPEG 写到 dest，成功返回 True。
+
+    首选 macOS 自带 sips（系统原生 libheif，零依赖、色彩与方向都正确），
+    不可用时退回 pillow-heif，最后用 ffmpeg。
+    全部失败返回 False，调用方必须保留原文件、不得改名成 .jpg。
+    """
+    src, dest = Path(src), Path(dest)
+
+    if shutil.which("sips"):
+        try:
+            r = subprocess.run(
+                ["sips", "-s", "format", "jpeg", "-s", "formatOptions", str(quality),
+                 str(src), "--out", str(dest)],
+                capture_output=True, timeout=120)
+            if r.returncode == 0 and dest.is_file() and dest.stat().st_size > 0:
+                return True
+            print(f"[warn] sips 转码失败（{src.name}）: "
+                  f"{r.stderr.decode('utf-8', 'replace').strip()[:200]}", file=sys.stderr)
+            dest.unlink(missing_ok=True)
+        except Exception as e:
+            print(f"[warn] sips 转码异常（{src.name}）: {e}", file=sys.stderr)
+
+    pil = _pil_with_heif()
+    if pil:
+        Image, ImageOps = pil
+        try:
+            with Image.open(src) as im:
+                # exif_transpose：手机竖拍的 HEIC 常带方向标记，先摆正再存，
+                # 且不把 EXIF 透传给 JPEG，避免浏览器二次旋转
+                rgb = ImageOps.exif_transpose(im).convert("RGB")
+                rgb.save(dest, format="JPEG", quality=quality, optimize=True)
+            if dest.is_file() and dest.stat().st_size > 0:
+                return True
+        except Exception as e:
+            print(f"[warn] pillow-heif 转码失败（{src.name}）: {e}", file=sys.stderr)
+            dest.unlink(missing_ok=True)
+
+    if shutil.which("ffmpeg"):
+        try:
+            r = subprocess.run(
+                ["ffmpeg", "-y", "-loglevel", "error", "-i", str(src),
+                 "-frames:v", "1", "-q:v", "2", str(dest)],
+                capture_output=True, timeout=120)
+            if r.returncode == 0 and dest.is_file() and dest.stat().st_size > 0:
+                return True
+            print(f"[warn] ffmpeg 转码失败（{src.name}）: "
+                  f"{r.stderr.decode('utf-8', 'replace').strip()[:200]}", file=sys.stderr)
+            dest.unlink(missing_ok=True)
+        except Exception as e:
+            print(f"[warn] ffmpeg 转码异常（{src.name}）: {e}", file=sys.stderr)
+    return False
+
+
+def _unique_dest(target_dir, base, idx, ext):
+    """拼一个不冲突的目标路径：name_1.jpg → name_1_1.jpg → name_1_2.jpg"""
+    dest = target_dir / f"{base}_{idx}{ext}"
+    if not dest.exists():
+        return dest
+    n = 1
+    while True:
+        cand = target_dir / f"{base}_{idx}_{n}{ext}"
+        if not cand.exists():
+            return cand
+        n += 1
+
+
+def fallback_original_ext(fmt, orig, src):
+    """转码失败时该用哪个后缀：优先按原始文件名后缀如实保留。
+
+    fmt 是嗅探出的真实格式（heic / avif）。.heic 与 .heif 同属 HEIF 容器，
+    两者都算「与真实容器一致」，所以原名是 .heif 就保留 .heif，不硬改成 .heic；
+    原名后缀缺失或与容器不符时，退回到容器对应的标准后缀。
+    """
+    for cand in ((Path(orig).suffix if orig else ""), src.suffix):
+        cand = (cand or "").lower()
+        if not cand or cand not in IMAGE_EXTS:
+            continue
+        if fmt == "avif":
+            return cand if cand == ".avif" else ".avif"
+        if cand in (".heic", ".heif"):
+            return cand
+    return ".avif" if fmt == "avif" else ".heic"
+
+
+def store_images(paths, purchase_date, name, report=None, src_names=None):
+    """把图片归档到 images/YYYY-MM/ 下，返回相对 ROOT 的路径列表。
+
+    HEIC/HEIF 会先转码成 JPEG 再落盘（扩展名 .jpg），转码失败则按原始文件名后缀
+    如实保留（.heic 就 .heic，.heif 就 .heif），保证「扩展名与真实容器一致」。
+    report 传入 list 时会追加每张图处理说明：
+    {"source": 源路径, "path": 归档相对路径, "action": converted/kept_original/copied}
+    src_names 是前端带上来的原始文件名（IMG_1106.heic 这种），用于两件事：
+    商品名还没填时拿它当文件名，以及格式嗅探失败时用它的后缀兜底。
+    """
     saved = []
     target_dir = IMG_DIR / purchase_date[:7]
     target_dir.mkdir(parents=True, exist_ok=True)
-    base = f"{purchase_date}_{safe_name(name)}"
+    generic = str(name or "").strip() in ("", "未识别商品")
     for i, p in enumerate(paths):
         src = Path(p).expanduser()
         if not src.exists():
             print(f"[warn] 图片不存在，已跳过: {p}", file=sys.stderr)
             continue
-        ext = src.suffix.lower() or ".jpg"
-        if ext not in (".jpg", ".jpeg", ".png", ".webp", ".gif", ".heic", ".bmp"):
-            ext = ".jpg"
-        dest = target_dir / f"{base}_{i + 1}{ext}"
-        n = 1
-        while dest.exists():
-            dest = target_dir / f"{base}_{i + 1}_{n}{ext}"
-            n += 1
-        shutil.copy2(src, dest)
+        orig = ""
+        if src_names and i < len(src_names) and src_names[i]:
+            orig = str(src_names[i]).strip()
+        label = name
+        if generic and orig:
+            label = Path(orig).stem or name
+        base = f"{purchase_date}_{safe_name(label)}"
+
+        # 格式以真实字节为准，扩展名只在嗅探失败时兜底
+        fmt = sniff_image_format(src)
+        needs_convert = fmt in ("heic", "avif")
+        if fmt in SNIFF_EXT:
+            ext = SNIFF_EXT[fmt]
+        elif needs_convert:
+            ext = ".jpg"          # 转码目标格式
+        else:
+            raw_ext = (Path(orig).suffix or src.suffix).lower()
+            ext = raw_ext if raw_ext in IMAGE_EXTS else ".jpg"
+
+        dest = _unique_dest(target_dir, base, i + 1, ext)
+        action = "copied"
+        if needs_convert:
+            if convert_heic_to_jpeg(src, dest):
+                action = "converted"
+            else:
+                # 转码失败：如实保留原格式原字节，不伪装成 .jpg
+                dest.unlink(missing_ok=True)
+                fallback_ext = fallback_original_ext(fmt, orig, src)
+                dest = _unique_dest(target_dir, base, i + 1, fallback_ext)
+                shutil.copy2(src, dest)
+                action = "kept_original"
+                print(f"[warn] {fmt.upper()} 转 JPEG 失败，已保留原文件: "
+                      f"{src.name} → {dest.name}", file=sys.stderr)
+        else:
+            shutil.copy2(src, dest)
+
         saved.append(str(dest.relative_to(ROOT)))
+        if report is not None:
+            report.append({"source": str(src),
+                           "path": str(dest.relative_to(ROOT)),
+                           "action": action})
     return saved
 
 
@@ -774,6 +981,9 @@ def cmd_update(args):
         if scope:
             common_values += list(scope[1])
         conn.execute(f"UPDATE items SET {', '.join(common_fields)} WHERE id = ?{(' AND ' + scope[0]) if scope else ''}", common_values)
+    # 同款多口味对齐：本条的分数变了，缺表兄弟口味的继承分也要同步
+    if common_fields:
+        health_group.align_one(conn, args.id)
     if target_ext:
         if old_ext and old_ext != target_ext:
             # 品类切换到另一扩展表 → 清理旧扩展表行，避免跨表残留

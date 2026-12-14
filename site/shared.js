@@ -98,6 +98,8 @@
    * 健康指数 0-100：按 NRV% 扣分（能量/碳水/糖/脂肪/钠）+ 加分（蛋白/钙/纤维）
    * @returns {number|null} 无营养数据时返回 null
    */
+  /* @deprecated 仅为兼容旧引用保留；页面上的健康分一律用服务端落库值（items.health_score）。
+     保留这套 NRV 公式会产生第二口径，勿在业务代码里再调用。 */
   function healthScore(n) {
     if (!n || Object.keys(n).length === 0) return null;
     function pct(k) { return (NRV[k] != null && n[k] != null) ? n[k] / NRV[k] * 100 : 0; }
