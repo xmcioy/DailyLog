@@ -21,6 +21,10 @@ AIGC:
   - `Authorization: Bearer <token>`
   - Cookie `shopping_token=<token>`（登录接口下发，HttpOnly，180 天）
   - 未带有效令牌的受保护接口返回 `401 {"ok": false, "error": "未登录"}`
+- **鉴权边界（0.6.40 / D-11 起）**：鉴权**只在接口层**。页面（`/`、`/index.html`、`/expiry.html`、
+  `/login.html`、`/register.html`、`/public.html`）与全部静态资源（含 `/images/*`）由 nginx 直出，
+  未登录也能正常打开；个人数据只能通过 `/api/*` 取，未登录一律 `401` JSON。
+  后端**不会**把未登录请求 302 到登录页，nginx 也不会（不得配置 `auth_request` / `error_page 401 =302`）。
 - **统一响应**：成功 `{"ok": true, ...}`；失败 `{"ok": false, "error": "<原因>"}`，错误码 400/401/403/404/409/500。
 
 ## 2. 接口总览
@@ -50,6 +54,9 @@ AIGC:
 | POST | /api/images/delete | 必选 | 删除单张图片（可带 `item_id` 同步摘除） |
 | POST | /api/password | 必选 | 修改自己的密码（返回新 token） |
 | POST | /api/token | 必选 | 重置自己的 API Token |
+| GET | /api/apikeys | 必选 | MCP API Key 列表（`mcp_apikeys` 表；一用户多把，**本人可见完整明文** `api_key`，另附脱敏 `prefix`） |
+| POST | /api/apikeys | 必选 | 新建一把 UUID4 格式 MCP Key（JSON `{name}`），返回完整明文 |
+| POST | /api/apikeys/delete | 必选 | 删除自己的某把 MCP Key（JSON `{id}`） |
 | POST | /api/users/active | 管理员 | 启用/停用用户 `{id, active}` |
 | POST | /api/users/admin | 管理员 | 设置/取消管理员 `{id, admin}` |
 | POST | /api/users/password | 管理员 | 重置他人密码 `{id, new_password}` |
@@ -66,8 +73,15 @@ AIGC:
   **前端只展示，不再自己算分**，`site/shared.js` 的 `healthGrade()` 与后端阈值一致并有测试逐档比对。
 - `health_grade`（A/B/C/D）由后端按 `health_score` 换算：A≥80、B 60–79、C 40–59、D<40，
   `/api/items` 与 `/api/public` 都会带上，用于按档次筛选。
+- 口径：`score_food` 以 **GB 28050 NRV** 为统一分母（能量/蛋白/脂肪/饱和脂肪/碳水/糖/纤维/钠/钙），
+  每项先换 NRV% 再按权重扣分或加分，与包装 NRV% 列可手算对齐；配料维度另计添加剂种数、油糖原料、风险成分。
+- **数据不完整封顶 59**（C 档）：有营养无配料、或有配料无营养时，`health_reason` 置顶写明「缺 X 表，评分不完整」，
+  防止「少一张表反而少扣分拿高档次」。
+- **同款多口味对齐**（`scripts/health_group.py`）：同一 `product_group` 视为一个商品单元，组内存在完整资料口味时，
+  取完整口味中的最低分作代表分，缺表成员继承并注明来源；成员补齐表后自动脱离继承。`/api/add`、`/api/update`、
+  `recalc_health.py --all` 三处都会触发对齐。
 - 没有营养也没有配料的记录（多半是非食品）**不给分**，三个字段留空；调用方显式传
-  `health_score` 时以调用方为准（人工复核优先）。
+  `health_score` 时以调用方为准（人工复核优先，需管理员 `force_health`）。
 - 老数据补分：`python3 scripts/recalc_health.py`（默认只补算未评分的，`--all` 全量，`--dry-run` 预演）。
 - MCP `list_items` 新增 `grade` 参数（A/B/C/D/none），返回值带 `health_grade`。
 
@@ -108,7 +122,7 @@ AIGC:
 ```
 
 ### GET /api/version
-无需鉴权（nginx 里单独放行，不走 `auth_request`）。只返回版本号，供网页右下角徽标与
+无需鉴权（页面与静态资源整体放行，nginx 不再做页面级 `auth_request`）。只返回版本号，供网页右下角徽标与
 `deploy.sh` 判断「线上到底跑到哪了」。版本号唯一来源是仓库根 `VERSION` 文件。
 ```
 200 {"ok": true, "service": "shoppinglog-api", "version": "0.5.3"}
@@ -211,9 +225,9 @@ POST /api/mcp
 - 通知类消息（无 `id`）返回 **202**，无响应体
 - 支持批量（请求体为数组），逐条返回
 - 未带有效 Token → 401（**必须是 401 JSON，不能被登录页 302 吞掉**）
-- nginx 侧要点（见 `docs/nginx.shopping.conf.example`）：`/api/mcp` 要**单独放行、不走 `auth_request`**，
-  并显式 `proxy_set_header Authorization $http_authorization`；否则 auth_request 子请求拿不到 Bearer，
-  MCP 客户端会收到 `/login.html` 的 HTML 而不是 JSON-RPC 响应。
+- nginx 侧要点（见 `docs/nginx.shopping.conf.example`）：`/api/*` 由 `location /api/` 原样转发给后端，
+  nginx **不参与鉴权**（0.6.40 / D-11 起无 `auth_request`），因此必须显式
+  `proxy_set_header Authorization $http_authorization`，否则 Bearer 到不了后端，MCP 客户端只会拿到 401 JSON。
 - 工具清单：`whoami` `list_items` `get_item` `add_item` `update_item` `delete_item` `upload_images` `public_feed` `sync_site` `stats`
 - `add_item` / `update_item` 返回 `health_score`、`health_level`、`site_synced`：健康分与站点数据由服务端自动完成，调用方无需再手动触发重建（`sync_site` 仅作补救）。
 - 传入的 `nutrition` 若用 `energy/protein/kcal/带单位字符串` 等非标写法，服务端自动归一为标准键 `energy_kj/protein_g/fat_g/carbs_g/sugar_g/sodium_mg`。
@@ -256,7 +270,7 @@ POST /api/mcp
 ```
 
 ### GET /api/public
-公开广场：所有 `visibility='public'` 的记录，**按商品名分组后分页**。**免登录**（nginx 层也用精确 location 放行）。
+公开广场：所有 `visibility='public'` 的记录，**按商品名分组后分页**。**免登录**（0.6.40 / D-11 起页面与静态资源整体放行，nginx 不再为单个页面配白名单）。
 
 #### 只公开「商品 + 评价」，不公开「购买记录」
 
@@ -294,9 +308,10 @@ POST /api/mcp
   未知值返回 `400 {"ok": false, "error": "grade 只支持 A/B/C/D/none"}`
 
 ### GET /api/public-image
-公开广场专用图片出口，**免登录**。为什么要单独一个接口：nginx 对 `\/images/*` 挂了登录鉴权
-（图片属隐私数据），免登录的 `public.html` 直接 `<img src="/images/…">` 会被 302 成登录页 HTML，
-浏览器表现为「图片一片空白」，很难排查。
+公开广场专用图片出口，**免登录**。**历史背景**：0.6.40 之前 nginx 对 `/images/*` 挂了页面级
+`auth_request`，免登录的 `public.html` 直接 `<img src="/images/…">` 会被 302 成登录页 HTML，
+浏览器表现为「图片一片空白」。改为「传统网站式公开访问」（D-11）后 `/images/*` 已整体放行，
+页面可直接引用；本接口**保留作兼容与二次校验用途**——它只流出确实挂在公开记录上的图片。
 
 ``` 
 请求: GET /api/public-image?p=images/2026-10/xxx.jpg
@@ -327,10 +342,21 @@ POST /api/mcp
 ### POST /api/images
 图片预上传：把图片归档到 `images/YYYY-MM/` 并返回相对路径，**不创建记录**。表单第一步选图后即可调用，保存记录时再把路径作为 `images` 传给 `/api/add` 或 `/api/update`。
 ```
-请求: {"images": ["data:image/jpeg;base64,…", …], "purchase_date": "2026-10-01", "name": "可选，用于文件名"}
-200 {"ok": true, "images": ["images/2026-10/2026-10-01_xxx_1.jpg", …]}
+请求: {"images": ["data:image/jpeg;base64,…", …],
+       "filenames": ["IMG_1106.HEIC", …],   // 可选，与 images 同序的原始文件名
+       "purchase_date": "2026-10-01",
+       "name": "可选，用于文件名"}
+200 {"ok": true, "images": ["images/2026-10/2026-10-01_xxx_1.jpg", …],
+     "converted": 1,                          // 仅当有 HEIC/HEIF 转成 JPEG 时出现
+     "unconverted": ["images/2026-10/…_2.heic"]  // 仅当转码失败、按原格式保留时出现
 400 缺参 / 单次超过 20 张 / 解码失败
 ```
+
+**HEIC/HEIF（含手机直接从 Chrome 选图上传）**
+- 归档时**按文件头字节判断真实格式**，不看扩展名：`ftyp` 主品牌属 HEIF 家族（`heic/heix/hevc/hevx/heim/heis/hevm/hevs/mif1/msf1/mif2`）即视为 HEIC，AVIF 同样处理。
+- HEIC/HEIF/AVIF 先转成 JPEG 再落盘：优先 macOS 自带 `sips`，退回 `pillow-heif`，最后 `ffmpeg`；落盘扩展名 `.jpg` 与字节一致，浏览器 `<img>` 能直接显示、本地 Vision OCR 能读。
+- **转码失败绝不伪装**：保留原字节，扩展名按原始文件名后缀如实保留（`.heic` 就 `.heic`、`.heif` 就 `.heif`，`.avif` 同理），原名后缀缺失或与真实容器不符时才回退到容器对应后缀（`.heic` / `.avif`），并在响应的 `unconverted` 里列出，前端会弹窗提示。
+- `name` 为空或为「未识别商品」时，用 `filenames[i]` 的文件名（去后缀）当存档名，例如 `2026-11-01_IMG_1106_1.jpg`。
 
 ### POST /api/images/delete
 删除单张图片。带 `item_id` 时先从该记录的 `images` 数组里摘掉再删文件。
@@ -359,3 +385,34 @@ POST /api/users/purge   {"id": 5}   → 200 {"ok": true, "purged": true, "images
 200 {"ok": true, …脱敏回显…}
 ```
 *（内容由AI生成，仅供参考）*
+
+### MCP API Key 管理（/api/apikeys，0.6.35）
+
+与 `users.apikey` 解耦：一个用户可持有多把长期 Key，落 `mcp_apikeys` 表（MySQL / SQLite 双后端），
+服务重启或换库都不丢；网页「设置」面板可添加、**查看完整 Key 并一键复制**、删除。
+
+- 表结构：`id / user_id / name / api_key / is_active / created_at / last_used`
+  - `api_key` 为 UUID4 字符串，唯一索引 `idx_mcp_apikeys_key`；`user_id` 普通索引 `idx_mcp_apikeys_user`
+  - 不再对 `name` 加唯一约束（同一用户可有多把同名 Key）
+- 鉴权顺序：`Authorization: Bearer <key>` → 先查 `mcp_apikeys.api_key`（命中即更新 `last_used`），
+  再回退 `users.apikey`（兼容旧值）。网页 Cookie 通道不放行 `mcp_apikeys` 的 Key。
+
+```bash
+# 列表
+curl -H "Authorization: Bearer $API_KEY" http://127.0.0.1:8088/api/apikeys
+200 {"ok": true, "keys": [{"id": 1, "name": "marvis-mcp",
+     "api_key": "3c2e3f80-9dd4-48d9-8725-7204d6504f4e",   # 本人可见完整明文（网页可直接复制）
+     "prefix": "3c2e3***4f4e",                          # 脱敏值，保留兼容旧调用方
+     "is_active": 1, "created_at": "2026-11-22 15:50:31", "last_used": "2026-11-22 16:32:06"}]}
+
+# 新建（响应返回明文；之后在列表里仍可查看）
+curl -X POST -H "Authorization: Bearer $API_KEY" -H "Content-Type: application/json" \
+     -d '{"name":"家里脚本"}' http://127.0.0.1:8088/api/apikeys
+200 {"ok": true, "api_key": "0d8d8dcb-4917-4eb9-9ade-77c8af6ce1e4", "name": "家里脚本",
+     "note": "已创建，可随时在列表查看并复制完整 Key"}
+
+# 删除（只能删自己的；别人的 id 返回 400）
+curl -X POST -H "Authorization: Bearer $API_KEY" -H "Content-Type: application/json" \
+     -d '{"id":3}' http://127.0.0.1:8088/api/apikeys/delete
+200 {"ok": true, "message": "已删除"}
+```

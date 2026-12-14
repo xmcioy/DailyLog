@@ -1,28 +1,25 @@
-# ShoppingLog 0.1 nginx 配置示例（多用户 auth_request 鉴权）
+# ShoppingLog 0.1 nginx 配置示例（传统网站式公开访问）
 # 用途：反向代理 8088 端口，/api/* 转发到本地 API 服务 8787，
-#       静态资源（html/js/图片）由 auth_request 统一鉴权，未登录 302 到 /login.html
-# 使用方法：修改 <SITE_ROOT> / <LOG_DIR> 后放入 /opt/homebrew/etc/nginx/servers/ 或 sites-enabled/
+#       页面与静态资源（html/js/css/图片）全部匿名可访问，不做页面级鉴权、不跳登录页、不返回 401；
+#       未登录访问受保护接口时，由后端返回 401 JSON（不是 302，也不是 login.html）。
+# 使用方法：修改 <SITE_ROOT> 后放入 /opt/homebrew/etc/nginx/servers/ 或 sites-enabled/
 
-map $cookie_shopping_token $shopping_auth_legacy {
-    default 0;
-}
 
 server {
     listen       8088;
     server_name  localhost shopping.local;
 
-    # 重定向输出相对路径，避免公网域名被拼上监听端口
-    absolute_redirect off;
+    # 绝对 URL 重定向：已取消跳转式鉴权，此开关置 on 以防 302 丢失 Location 头导致白屏。
+    absolute_redirect on;
 
     root   <SITE_ROOT>/site;
     index  index.html;
 
-    # gzip 压缩（no-cache 不缓存，但传输照常压缩）
-    gzip on;
-    gzip_vary on;
-    gzip_min_length 1k;
-    gzip_comp_level 5;
-    gzip_types text/plain text/css application/javascript application/json application/xml image/svg+xml;
+    # 0.6.38：/api/images 走 base64，手机 HEIC/JPEG 原图 3~8MB，base64 后膨胀约 1.33 倍。
+    # 不配时 nginx 用默认 1m，手机拍照直传会被 413 挡掉且返回 HTML 错误页。
+    client_max_body_size 50m;
+
+    # gzip 压缩统一继承 nginx.conf http 块全局配置（含 gzip_types 全类型），本 server 不单独配
 
     # ---- 免鉴权端点 ----
     location = /api/login {
@@ -87,7 +84,7 @@ server {
         add_header Cache-Control "no-cache, must-revalidate";
     }
 
-    # ---- 鉴权内部端点（不对外） ----
+    # ---- 后端内部鉴权端点（internal，不对外；页面层已不再调用，保留供后端与备用） ----
     location = /api/auth-check {
         internal;
         proxy_pass http://127.0.0.1:8787/api/auth-check;
@@ -95,10 +92,8 @@ server {
         proxy_set_header X-Real-IP $remote_addr;
     }
 
-    # ---- API（鉴权后反代到 API 服务） ----
+    # ---- API（nginx 不鉴权，由后端 server.py 自行返回 401 JSON） ----
     location /api/ {
-        auth_request /api/auth-check;
-        error_page 401 =302 /login.html;
         proxy_pass http://127.0.0.1:8787;
         proxy_set_header Host $host;
         proxy_set_header Authorization $http_authorization;
@@ -107,27 +102,28 @@ server {
         proxy_send_timeout 300s;
     }
 
-    # ---- 静态图片（隐私数据，需要鉴权） ----
+    # ---- 静态图片：匿名可访问（页面资源完全放开，用户隔离由接口负责） ----
     location ~* \.(png|jpe?g|gif|svg|webp|ico)$ {
-        auth_request /api/auth-check;
-        error_page 401 =302 /login.html;
         expires 7d;
         add_header Cache-Control "public";
         access_log off;
     }
 
-    # ---- JS 等脚本不缓存（需要鉴权） ----
+    # ---- 遗留数据文件：sync_site.py 生成的 window.SHOPPING_DATA 全量记录明文，
+    #      且无任何页面引用，一律拒绝访问（文件本身保留，不删除） ----
+    location = /data.js {
+        return 403;
+        access_log off;
+    }
+
+    # ---- 其余脚本不缓存（静态放行，数据由接口鉴权） ----
     location ~* \.js$ {
-        auth_request /api/auth-check;
-        error_page 401 =302 /login.html;
         add_header Cache-Control "no-cache, must-revalidate";
         access_log off;
     }
 
-    # ---- 其余页面（含 index.html）：需要鉴权；html 不缓存 ----
+    # ---- 其余页面（含 index.html）：静态骨架直接放行；html 不缓存 ----
     location / {
-        auth_request /api/auth-check;
-        error_page 401 =302 /login.html;
         add_header Cache-Control "no-cache, must-revalidate";
     }
 }

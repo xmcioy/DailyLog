@@ -5,6 +5,173 @@
 
 ---
 
+## 0.6.39（2026-11-29）
+
+**修：0.6.38 之后手机端仍报「图片太大，超过服务端上传限制」；并按需在上传前压缩大图**
+
+**根因：局域网直连那条链路也有一道 1m 上限，0.6.38 只修了内层**
+
+- 手机在家访问 `swthing.mhyper.online` 命中 `servers/cf-lan.conf` 的 443 server 块（局域网直连，
+  绕过 Cloudflare Tunnel），该块同样没配 `client_max_body_size` → 默认 1m，**外层 server 先读 body**，
+  内层 `shopping.conf` 的 50m 根本轮不到。所以「本地 8088 测通、手机上照样 413」。
+- 现已给该 server 块补 `client_max_body_size 50m`。公网走 Tunnel 的链路命中 `shopping.conf` 的 50m。
+
+**新增：前端上传前压缩（老板要求「大的就帮用户压缩一下」）**
+
+- `site/index.html` 新增 `compressForUpload()` / `decodeImageFile()` / `canvasToJpegBlob()`：
+  - 只处理 **>1.2MB** 的图，小图/截图不动（重编码反而可能变大）。
+  - 用 `<img>` 解码（浏览器按 EXIF 方向自动摆正，不会压出「躺倒」的照片）→ canvas 重编码 JPEG，
+    长边 2000 / 质量 0.85；产物仍 >2.5MB 再压一档（长边 1600 / 质量 0.7）。
+  - 透明 PNG 转 JPEG 前铺白底，避免黑底。
+  - 压完才比较体积，**只有真的变小才采用**；解不了码的（Chrome 里的 HEIC，浏览器不支持 HEVC 解码）
+    原样上传交后端 sips 转码，不伪造结果。
+  - 上传期间提示「正在压缩并上传…」，成功后显示 `已保存 N 张图片（已压缩 M 张（3568KB → 612KB））`。
+  - `refreshImgName()` 改为 async，选图 input、编辑器选图、拖拽三条入口都走同一套逻辑。
+
+**验证**
+
+- 局域网 443 链路（`swthing.mhyper.online`，`--resolve` 到本机）：7.41MB 请求体 → **200 成功**（改前必 413）。
+- 内联 JS `node --check` 通过；`/api/version` 返回 0.6.39。
+
+## 0.6.38（2026-11-29）
+
+**修：网页端传图报「图片上传失败：The string did not match the expected pattern.」（手机端必现）**
+
+**根因：nginx 没配 `client_max_body_size`，默认只有 1m**
+
+- 手机拍照原图 3~8MB，前端 base64 后膨胀约 1.33 倍直传 `/api/images`，请求体远超 1m，
+  nginx 直接回 413 的 **HTML 错误页**；前端 `api()` 用 `r.json()` 解析 HTML 失败抛异常，
+  Safari 的异常文案就是那句 `The string did not match the expected pattern.`。
+  电脑端传小图/截图不会超 1m，所以只有手机端暴露。
+- 本地实测复现：1.4MB 请求体 → `nginx/1.31.8 413 Request Entity Too Large`。
+- 另一条同样会报这句的路径：登录失效时 `auth_request` 302 到 `/login.html`，
+  fetch 跟随重定向拿到 HTML，`r.json()` 同样炸，且错误信息同样看不出原因。
+
+**改动**
+
+- `nginx`（`servers/shopping.conf`）：server 级 `client_max_body_size 50m`。
+  注：413 在 nginx 读 body 阶段产生，实测 `error_page 413` 对它不生效（无法改写成 JSON），
+  所以非 JSON 兜底放前端做。
+- `site/index.html` 的 `api()`：改为先读 `text()` 再 `JSON.parse`，解析失败时按状态码返回中文错误
+  —— 413 → 「图片太大，超过服务端上传限制」；重定向到登录页 → 跳登录并提示登录失效；
+  其它 → 「服务端返回异常（HTTP xxx）」。**以后再出问题能看到真实原因，而不是 Safari 的原始报错。**
+- `scripts/server.py`：`do_POST` 入口加 `MAX_BODY_BYTES = 64MB` 兜底，超限直接回 JSON 413，
+  避免超大 body 撑爆内存（nginx 已拦一道，这里是第二道）。
+
+**验证**
+
+- 4.15MB payload（真实 HEIC 3.1MB，模拟 `IMG_0001.HEIC`）经 nginx → 上传成功，`converted: 1`。
+- 6.84MB payload（3000×2000 JPEG 直传）经 nginx → 200。
+- 68.7MB payload → nginx 413（前端会显示「图片太大」中文提示）。
+- `scripts/run_tests.py` 72 项全通过。
+
+## 0.6.37（2026-11-29）
+
+**网页端 HEIC / HEIF 图片上传全链路支持（HEIC 主体随 0.6.36 上线，本次补齐 `.heif` 并收口后缀逻辑）**
+
+**修：网页端选图 / 拖拽不认 HEIC，且 HEIC 会被原字节存成 `.jpg`（浏览器打不开、预览挂图）**
+
+- 前端 `site/index.html`：`input[type=file]` 的 `accept` 补 `.heic,.heif`；新增 `isImageFile()`
+  以「`type` 以 `image/` 开头 **或** 文件名后缀匹配图片扩展名」判定 —— Chrome 下 HEIC 的
+  `File.type` 是空串，只靠 `image/` 前缀会被整批过滤掉（选完弹「没识别到图片」）。选图与拖拽共用该判定。
+- 上传时把原始文件名一并以 `filenames` 字段带给后端（网页 `/api/images`、MCP `upload_images` 都带）。
+- 后端 `scripts/shop.py`：`store_images(paths, purchase_date, name, report, src_names)` 落盘前用
+  `sniff_image_format()` **按文件头字节**判断真实格式（`ftyp` 主品牌属 HEIF 家族即 HEIC，AVIF 同理，
+  `ftyp` 不在固定偏移时前 16 字节内再找一次）；HEIC/HEIF/AVIF 走 `convert_heic_to_jpeg()`
+  转成 JPEG 再归档，转码顺序 **sips（macOS 原生）→ pillow-heif → ffmpeg**。
+- **扩展名与字节必须一致**：转换成功落 `.jpg`；转换失败或嗅探不出格式时按原字节、原后缀保留
+  `.heic`/`.avif`，不再出现「heic 字节顶着 .jpg 后缀」这种网页打不开的假图片。
+- `scripts/server.py`：临时文件后缀改为按嗅探结果给（`_tmp_image_path`），`save_uploaded_images`
+  增加 `filenames` 透传，`/api/images` 响应新增 `converted`（转码张数）与 `unconverted`（失败清单）；
+  `/api/upload` 也改走 `_tmp_image_path` 并透传原始文件名。
+- 未填商品名时用原始文件名当存档名（`2026-11-01_IMG_1106_1.jpg`），归档目录可追溯来源。
+- 自测（`scripts/run_tests.py` 新增 2 例，独立临时实例 + 真 HTTP）：①真 HEIC（sips 现场从带字 PNG 生成）
+  上传 → 返回 `.jpg`、落盘字节是 JPEG、PIL 可重新解码、本地 Vision OCR 读出图中「牛奶 / 15.80」、
+  能正常挂到记录上；②伪 HEIC（`ftyp` 头 + 垃圾字节）与纯文本冒充 `.heic` 时，如实保留原字节与
+  `.heic` 后缀并在 `unconverted` 里报告。全套 70 例通过。
+
+**补（0.6.37）：`.heif` 扩展名支持 + 转码失败「按原名后缀如实保留」**
+
+- 前端 `site/index.html`：提示文案补齐 HEIF，与 `accept="image/*,.heic,.heif"` 保持一致 ——
+  ① 选图 / 拖拽的 alert 改为「支持 JPG / PNG / WebP / GIF / HEIC / HEIF 等格式」；
+  ② 上传区说明改为「JPG/PNG/WebP/HEIC/HEIF，HEIC/HEIF 会自动转成 JPG」；
+  ③ 转码成功提示改为「其中 N 张 HEIC/HEIF 已自动转成 JPG」，转码失败提示改为「.heic/.heif」。
+- 后端 `scripts/shop.py` 新增 `fallback_original_ext()`：转码失败保留原文件时**不再硬编码 `.heic`**，
+  改为按原始文件名后缀如实保留（`.heif` 就 `.heif`、`.heic` 就 `.heic`，统一小写）；
+  仅当原名后缀缺失或与真实容器不符（如 HEIF 字节却叫 `.png`）时，才回退到容器对应后缀（`.heic` / `.avif`），
+  保证「扩展名永远与真实容器一致」。
+- 自测（`scripts/run_tests.py` 新增 2 例，全套 72 例通过）：
+  ① **真 `.heif`**：本机 `sips` 的 `public.heif` 只可读不可写（`--formats` 无 Writable），故由 sips 生成 HEIC 后把
+  `ftyp` 主品牌改写为 `mif1`（compatible brands 本就含 mif1），并用 sips 回读解码验证样本合法；上传后断言返回 `.jpg`、
+  落盘字节为 JPEG、PIL 重解码为 JPEG、本地 Vision OCR 读图出字、`/api/upload` 直传同样落 `.jpg`；
+  ② **伪 `.heif`**：`ftyp`+`mif1` 头 + 垃圾字节、以及纯文本冒充 `.heif`，均原字节原样保留且后缀仍为 `.heif`
+  （不被硬改成 `.heic` 或 `.jpg`），并额外断言「HEIF 字节配 `.png` 名」时回退为 `.heic`。既有 `.heic` 用例保持不变。
+
+## 未发布（MCP API Key 独立表，一用户多把）
+
+**改：MCP apikey 从 `users.apikey` 单值升级为 `mcp_apikeys` 多 Key 表，与 UtilityLog 同构**
+
+- 新增 `mcp_apikeys`（`id / user_id / name / api_key / is_active / created_at / last_used`），
+  `api_key` 为 UUID4 唯一索引，`user_id` 普通索引，`name` 不再唯一（同一用户可多把）
+- 鉴权：`Bearer` 先查 `mcp_apikeys`（命中刷新 `last_used`），再回退 `users.apikey` 兼容旧值
+- 新增接口 `GET /api/apikeys`、`POST /api/apikeys`、`POST /api/apikeys/delete`（只允许操作自己的 Key）
+- 网页「设置」面板改为多 Key 管理：输入备注名添加、列表看创建时间/最近使用、可删除
+- **Key 不再「仅创建时可见一次」**：`GET /api/apikeys` 对本人直接返回完整明文 `api_key`（`prefix` 脱敏值保留兼容旧调用方），
+  网页列表以等宽字体显示完整 Key 且可选中，每行带「复制」按钮（Clipboard API 失败自动降级到 `execCommand`，再失败提示手动选中复制）；
+  管理员 `GET /api/users` 查看他人时仍只给 `apikey_masked`，脱敏逻辑不动
+- `_send` 增加 `default=str` 兜底：MySQL 后端 `DATETIME` 返回 datetime 对象，原先 `json.dumps` 会 TypeError（SQLite 测不出来）
+- 建表语句进 `docs/schema.sql`（启动时幂等执行），重启 / 迁移不丢 Key
+
+## 0.6.34（2026-11-21）
+**改：健康评分改为服务端 NRV 标准口径（GB 28050），并消灭「同款不同口味跳档」**
+
+- 触发问题：糯糯铜锣烧两个口味营养表几乎一致（能量 1232 / 1226 kJ、脂肪 17.4 / 16.5 g），分数却是 40 与 64，差出一整档。核查结论：**不是公式抖动，是输入不对等** —— 浓厚生巧味有完整配料表（13 种添加剂 + 麦芽糊精 + 植物油），抹茶生巧味配料表三轮 OCR 冲突未落库，于是老公式里「有配料 → 一大批扣分、无配料 → 几乎不扣分」，缺数据的反而拿高分。
+- **`scripts/health_score.py`：score_food 重写为 NRV 标准化公式**
+  - 统一分母：GB 28050 的 NRV（能量 8400kJ、蛋白 60g、脂肪 60g、饱和脂肪 20g、碳水 300g、糖 50g、纤维 25g、钠 2000mg、钙 800mg），每项先换算成 NRV%，与包装上的 NRV% 列一一对应，可手算复核。
+  - 限制项按 NRV% 扣分（钠/糖 0.45、饱和脂肪 0.30、脂肪/能量 0.20），有益项加分并单项封顶（蛋白 ≤8、纤维 ≤10、钙 ≤5，防止「高蛋白」把高油高钠零食托上良好档）；反式脂肪只要 >0 就重罚（WHO 建议摄入量为 0）。
+  - 配料维度：添加剂种数分档扣分、油糖原料（PROCESS_RISK）、风险成分（RISK_INGREDIENTS）、配料前三位含糖/油，四项独立不重复扣。
+  - **数据不完整封顶**：有营养无配料、或有配料无营养时，分数上限 59（C 档），理由里强制写「缺 X 表，评分不完整」并置顶 —— 不允许「少一张表反而分高」。营养与配料都没有时返回 `None`（原来会给 60 分「良好」，属虚高）。
+- **新增 `scripts/health_group.py`：同款多口味对齐**
+  - 同一 `product_group` 下的多条记录按「商品单元」看待：组内有完整资料的口味时，取其中最低分作为整组代表分，缺表成员继承；组内全缺表则取组内最低分统一。
+  - 完整成员保留自身客观分，不做拉平（真实口味差异应当保留）；成员补齐缺失表后自动脱离继承、按自身数据重算。
+  - 接入三处：`recalc_health.py --all`（批量为整库对齐，支持 `--dry-run` 预演，overrides 让预演与真跑结果完全一致）、`server.py` 的 `/api/add` 与 `/api/update`、`shop.py` CLI 更新。
+- **`site/index.html`：删掉前端第二套评分口径**
+  - `healthOf()` 原先是「有服务端分用服务端分，没有就用 shared.js 的 NRV 公式现算」，形成两条口径，同一条记录在页面与库里可能不同分。现改为只认服务端落库值，无分显示「未评分」；`shared.js` 的 `healthScore()` 标注 `@deprecated` 仅保留兼容引用。
+- **实跑结果（真实库 50 条全量重算 + 分组对齐）**
+  - 两口味 #61 / #62：40 / 64（C / B，跨档）→ **61 / 61（同 B 档同分）**，#62 理由注明「按完整资料口味 #61 评分代表，本口味缺表待补」。
+  - 一批原先虚高的条目回落：#60 洁面乳 84→59（日化不应走食品高分）、#59 紫菜 83→99、#28 藜麦鸡排 79→92、#37 玉米粒 15→33（低于下限 5 分的硬压已取消，最低 5 分）。
+  - 重算前全库评分快照已存 temp（`health_snapshot_before_nrv.json`），如需回滚可据此还原。
+- **验证**：`run_tests.py` 66/66 通过（新增「同款多口味继承」用例）；`sync_site.py` 重新生成 `site/data.js`，实测 #61 / #62 均为 `health_score=61`、档次 B，继承理由正常展示。
+
+---
+
+## 0.6.33（2026-11-21）
+**修：item 级原价 / 实付在网页上终于看得见（此前只有多次购买列表渲染原价）**
+
+- 现象：录入时填了 `original_price` / `paid_price`（如糯糯铜锣烧原价 9.9、实付 7.5），卡片和详情都只显示 `price`，原价「录了但看不到」。
+- 根因：前端唯一渲染原价的地方是 `phListHTML`（购买记录逐次列表），依赖 `purchases` 行；一次性录入没有 purchases 行，整块不渲染，item 级原价因此没有任何展示入口。数据本身在库里正常。
+- **`site/index.html`（纯展示层，不改数据）**
+  - 卡片价格区：`¥7.50 ~~¥9.90~~` 划线原价，下一行 `实付 ¥7.50 · 省 ¥2.40`；原价 ≤ 实价时不显示划线价，避免原价低于售价的脏数据显示成「涨价」。
+  - 详情区新增「价格明细」折叠块：原价 / 实付 / 优惠 / 折扣（实付缺省时用实价推算，折扣按实付÷原价×10）。
+  - 老记录（无原价且实付等于牌价）不新增任何块，保持原样，零回归面。
+- **验证**：`run_tests.py` 65/65 通过；node 实跑 `cardBodyHTML` / `extraBlocks`，用真实 `site/data.js` 复核 #61/#62（原价 9.9 → 划线价 + 省 2.40 + 7.6 折）、#58（无原价 → 不显示）四类场景均符合预期。
+- **顺带修测试污染线上数据**：`run_tests.py` 起的临时服务写入会触发 `refresh_site()`，而 `sync_site.SITE_DIR` 硬编码为源码 `site/`，导致跑一次测试就把真实 `site/data.js` 覆盖成 1 条测试数据。现在 `sync_site` 支持 `SHOPLOG_SITE_DIR`（默认不变，生产行为零影响），`run_tests.py` 两处 env 指向临时目录；复跑验证 `data.js` 的 md5 / mtime / 条数（50）测试前后完全一致。
+
+---
+
+## 0.6.32（2026-11-21）
+**修：apikey 与登录 token 彻底分离，MCP 401 不再含糊（客户端不该反复重试）**
+
+- 现象：AI 客户端把**登录 token** 当 apikey 填进 MCP 配置后，表现为「时好时坏 401」——登录一次 token 轮换，就再连不上；客户端只会不停重试重连，白烧 token，且看不出是 key 的问题。
+- 根因：`/api/mcp` 与普通 REST 共用 `require_user`，Bearer 同时接受 `users.token`（会话）与 `users.apikey`（长期），两个语义不同的值等价可用。
+- **服务端 `server.py`**
+  - `get_user(handler, apikey_only=False)`：Cookie 只认 `token`（网页会话）；Bearer 默认先认 `token`（兼容既有脚本调 REST），`apikey_only=True` 时**只认 `apikey`**。
+  - 新增 `require_mcp_user`，`/api/mcp` 改用该装饰器：Bearer 不是长期 apikey 一律 401，返回 `error_code=invalid_apikey` / `missing_apikey`，文案点名「必须填 apikey、不能用登录 token、请让用户提供新 key、不要重复重试」。
+- **MCP 代理 `mcp_server.py`**：401 抛 `AuthError`，把「apikey 无效、停止重试、向用户索取新 key」写进报错正文，避免上层当作瞬时故障重连。
+- **SKILL.md**：401 处置改为**立即停止**——不重试、不重装、不反复 `mcp_enable`，直接要用户提供新 API Key。
+- **测试**：`run_tests.py` 新增「登录 token 走 MCP Bearer 必须 401 且带 invalid_apikey」，MCP 用例改用真实 apikey；65/65 通过。
+- 线上复核（8088）：正确 apikey 200；错误 key / 登录 token 均 401 且返回同一明确文案。
+
 ## 0.6.24（2026-11-10）
 **修：多口味商品被合并成一条记录（以 id=24 蜂小吉酥脆猪肉渣·双拼为样本）**
 

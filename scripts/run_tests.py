@@ -2012,6 +2012,89 @@ def t_apikeys_plaintext(s):
     assert_eq(len(s.get("/api/apikeys", tok)[1].get("keys") or []), 0, "删除后列表应为空")
 
 
+# ---------------------------------------------------------------- 公开访问模型（0.6.40）
+def _live_lines(txt, leaders):
+    """只保留「真实生效」的行：整行注释（#、//、/*、*、<!--）一律剔掉。
+    模板和页面里都有解释历史方案的注释，注释里出现 auth_request / login.html
+    不代表真的在拦截，断言必须按生效代码判断，否则一改注释就误报。"""
+    out = []
+    for ln in txt.splitlines():
+        t = ln.strip()
+        if not t:
+            continue
+        if any(t.startswith(c) for c in leaders):
+            continue
+        out.append(t)
+    return out
+
+
+@case("公开访问模型：nginx 模板不得挂页面级 auth_request / 401→302")
+def t_public_access_model_nginx(s):
+    conf = ROOT / "docs" / "nginx.shopping.conf.example"
+    assert_true(conf.exists(), "缺少 docs/nginx.shopping.conf.example")
+    live = _live_lines(conf.read_text(encoding="utf-8"), ("#",))
+    joined = "\n".join(live)
+
+    assert_true(not re.search(r"(?m)^\s*auth_request\b", joined),
+                "nginx 模板仍有生效的 auth_request：页面层不得做登录拦截")
+    assert_true(not re.search(r"error_page\s+401\s*=?\s*302", joined),
+                "nginx 模板仍有 error_page 401 =302：未登录会被整页转成登录页")
+    assert_true(not re.search(r"return\s+30\d\s+/?(?:.*/)?login\.html", joined),
+                "nginx 模板仍有把未登录请求 302 到 login.html 的指令")
+
+    # 页面与静态资源整体放行，接口仍走后端（后端按用户返回 401 JSON）
+    assert_true(re.search(r"(?m)^\s*location\s+/\s*\{", joined),
+                "nginx 模板缺少 location / 整体放行，页面无法公开访问")
+    assert_true(re.search(r"(?m)^\s*location\s+/api/\s*\{", joined),
+                "nginx 模板缺少 location /api/ 代理，接口鉴权应交给后端")
+
+
+@case("公开访问模型：index/expiry 未登录不得整页跳登录页，须给引导态")
+def t_public_access_model_pages(s):
+    site = ROOT / "site"
+    for page in ("index.html", "expiry.html"):
+        p = site / page
+        assert_true(p.exists(), f"缺少 site/{page}")
+        txt = p.read_text(encoding="utf-8")
+        live = _live_lines(txt, ("//", "/*", "*", "<!--"))
+        joined = "\n".join(live)
+
+        for ln in live:
+            if "/login.html" not in ln:
+                continue
+            assert_true(not re.search(
+                r"(?:location\.href|location\.replace|location\.assign|window\.location(?:\.href)?)\s*[=(]", ln),
+                f"site/{page} 仍用整页跳转强制去 /login.html：{ln[:120]}")
+        assert_true(".redirected" not in joined,
+                    f"site/{page} 仍有 r.redirected 分支（说明仍按登录态整页跳转）")
+
+        # 未登录引导态：提示条 + 登录/注册入口 + 「不显示个人数据」的说明
+        assert_true('id="guestBanner"' in txt, f"site/{page} 缺少未登录提示条 #guestBanner")
+        assert_true('href="/login.html"' in txt, f"site/{page} 引导态缺少登录入口")
+        assert_true('href="/register.html"' in txt, f"site/{page} 引导态缺少注册入口")
+
+    idx = (site / "index.html").read_text(encoding="utf-8")
+    assert_true("renderGuestState" in idx, "index.html 缺少未登录引导态渲染 renderGuestState")
+    exp = (site / "expiry.html").read_text(encoding="utf-8")
+    assert_true("showGuest" in exp, "expiry.html 缺少未登录引导态渲染 showGuest")
+
+
+@case("公开访问模型：页面放行不等于数据放行，接口未登录仍 401 JSON")
+def t_public_access_model_api_isolated(s):
+    for path in ("/api/items", "/api/me"):
+        code, d = s.get(path)
+        assert_eq(code, 401, f"{path} 未登录必须返回 401（不能靠页面拦截）")
+        assert_eq(d.get("ok"), False, f"{path} 未登录响应应为 ok=false")
+        assert_true(d.get("error"), f"{path} 未登录响应应带中文错误说明")
+    code, d = s.post("/api/consume", {"id": 1, "consumed": True})
+    assert_eq(code, 401, "/api/consume 未登录必须返回 401，接口层按用户隔离")
+    # 已登录用户仍然只看到自己的数据（隔离未被公开访问改动破坏）
+    tok = s.make_user("guest_a", "Guest@12345")
+    code, d = s.get("/api/items", tok)
+    assert_eq(code, 200, "登录后 /api/items 应成功")
+    assert_eq(len(d.get("items") or []), 0, "新用户初始不应有任何记录")
+
+
 # ---------------------------------------------------------------- 运行
 def main():
     ap = argparse.ArgumentParser()

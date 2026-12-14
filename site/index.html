@@ -112,6 +112,8 @@ a.btn{text-decoration:none}
 .card .flavor b{color:var(--accent2);font-weight:600;letter-spacing:.3px}
 .card .price{font-size:19px;font-weight:800;color:var(--accent)}
 .card .price .qty{font-size:12px;color:var(--muted);font-weight:500}
+.card .price .op{margin-left:8px;font-size:12px;font-weight:600;color:var(--muted);text-decoration:line-through}
+.card .paid{margin-top:2px;font-size:12px;color:var(--muted)}
 .star{color:#f5b301;font-size:13px;letter-spacing:1px}
 .rating-pick{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .rating-pick .stars{font-size:19px;letter-spacing:2px;line-height:1}
@@ -309,6 +311,22 @@ button.sm{padding:6px 12px;font-size:12px;border-radius:8px}
 .grp-card .grp-panel{display:none}
 .grp-card .grp-panel.on{display:flex;flex-direction:column}
 .grp-card .grp-panel.on .thumb{aspect-ratio:4/3}
+/* 0.6.40 公开访问模型：未登录引导条。页面层零拦截——只提示，不跳转 */
+.guest-banner{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin:0 0 14px;
+  padding:12px 14px;border:1px solid var(--line);border-left:4px solid var(--accent);
+  border-radius:12px;background:var(--panel);box-shadow:0 1px 2px rgba(16,24,40,.04)}
+.guest-banner[hidden]{display:none}
+.guest-banner .guest-note{flex:1 1 260px;font-size:13px;line-height:1.6;color:var(--muted)}
+.guest-banner .guest-note b{color:var(--text)}
+/* hero 里的 .btn 是「白字 + 半透明白底」，放进浅色面板会看不见，这里统一换成面板配色 */
+.guest-banner .btn,.guest-empty .btn{background:var(--panel2);color:var(--text);border:1px solid var(--line)}
+.guest-banner .btn:hover,.guest-empty .btn:hover{background:var(--line)}
+.guest-banner .btn.solid,.guest-empty .btn.solid{background:var(--accent);color:#fff;border-color:var(--accent)}
+.guest-banner .btn.solid:hover,.guest-empty .btn.solid:hover{background:var(--accent2)}
+.guest-empty p{margin:6px 0}
+.guest-empty .grow{font-size:34px;line-height:1.3}
+.guest-banner.flash{animation:guestFlash 1.5s ease-out 1}
+@keyframes guestFlash{0%{box-shadow:0 0 0 0 rgba(91,108,255,0)}40%{box-shadow:0 0 0 4px rgba(91,108,255,.18)}100%{box-shadow:0 0 0 0 rgba(91,108,255,0)}}
 </style>
 </head>
 <body>
@@ -329,6 +347,11 @@ button.sm{padding:6px 12px;font-size:12px;border-radius:8px}
 </div>
 
 <div class="wrap">
+  <div class="guest-banner" id="guestBanner" hidden>
+    <span class="guest-note"><b>👋 游客浏览状态</b>：页面和公开内容都是开放的，不用登录也能看；登录之后，这个页面才会显示你自己的记录。</span>
+    <a class="btn solid" href="/login.html">登录</a>
+    <a class="btn" href="/register.html">注册账号</a>
+  </div>
   <div class="toolbar">
     <input type="search" id="q" placeholder="搜索名称 / 品牌 / 评价 / 标签…">
     <select id="range">
@@ -393,11 +416,11 @@ button.sm{padding:6px 12px;font-size:12px;border-radius:8px}
       <div class="step-box" id="stepUpload">
         <div class="step-hd"><span class="step-no">1</span> 上传图片（可多选 / 可拖拽）<span class="step-hint">图片会立即保存并自动本地识别，不联网</span></div>
         <div class="drop" id="dropZone">
-          <input id="fImg" type="file" accept="image/*" multiple hidden>
+          <input id="fImg" type="file" accept="image/*,.heic,.heif" multiple hidden>
           <div class="drop-in">
             <div class="drop-ico">📷</div>
             <div class="drop-txt">点击选择，或把图片拖到这里</div>
-            <div class="drop-sub">支持一次多选：订单截图、商品包装、营养成分表都行</div>
+            <div class="drop-sub">支持一次多选：订单截图、商品包装、营养成分表都行（JPG/PNG/WebP/HEIC/HEIF，HEIC/HEIF 会自动转成 JPG）</div>
           </div>
         </div>
         <div class="fname" id="fImgName"></div>
@@ -496,15 +519,20 @@ button.sm{padding:6px 12px;font-size:12px;border-radius:8px}
       </div>
 
       <div class="st-sec">
-        <h4>API Key</h4>
-        <p class="st-hint">供 MCP / CLI / skill / API 客户端使用。<b>登录、改密码都不会改变它</b>，只有点「重置 API Key」才会换新（换新后旧 Key 立即失效，需要重新配置）。</p>
-        <div class="tok-label">我的 API Key（仅本人可见，点「复制」整段带走）</div>
-        <code class="token-box" id="sTokenShow">-</code>
-        <div class="btn-row">
-          <button class="ghost sm" type="button" id="tokenCopyBtn">复制</button>
-          <button class="ghost sm" type="button" id="tokenResetBtn">重置 API Key</button>
+        <h4>MCP API Key</h4>
+        <p class="st-hint">供 MCP / CLI / skill / API 客户端使用（<code>Authorization: Bearer &lt;key&gt;</code>）。一个账号可持有多把，统一 UUID4 格式，存库持久，服务重启不丢；<b>列表里直接显示完整 Key，可选中，也可点「复制」一键复制</b>。<b>登录、改密码都不会影响这些 Key</b>。</p>
+        <div class="tok-label">添加新 Key</div>
+        <div class="btn-row" style="align-items:center">
+          <input id="newKeyName" placeholder="备注名（可选，如：家里脚本 / Marvis MCP）" style="flex:1;min-width:180px;margin:0;border:1px solid var(--line);background:var(--panel2);color:var(--text);border-radius:10px;padding:9px 12px;font-size:13px;outline:none">
+          <button type="button" id="keyAddBtn">添加</button>
+        </div>
+        <code class="token-box" id="sTokenShow" style="display:none">-</code>
+        <div class="btn-row" id="keyCopyRow" style="display:none">
+          <button class="ghost sm" type="button" id="tokenCopyBtn">复制新 Key</button>
+          <span class="st-hint" style="margin:0">下方列表里也能随时复制完整 Key</span>
         </div>
         <div class="st-msg" id="tokenMsg"></div>
+        <div id="keyListBox" style="margin-top:10px"></div>
       </div>
 
       <div class="st-sec">
@@ -569,8 +597,10 @@ const todayStr = () => new Date().toISOString().slice(0,10);
 
 /* 健康指数与档次的唯一入口：后端算好的 health_score / health_grade 为准，
    老数据（后端还没算过分的）才回退到前端估算，阈值与后端 GRADE_BANDS 一致 */
+/* 健康分只认服务端（scripts/health_score.py 计算后落 items.health_score）。
+   前端不再用本地公式兜底：那会形成第二套口径，同一条记录在页面与库里分数不一致。 */
 function healthOf(it){
-  const s = it && it.health_score != null ? it.health_score : healthScore(it && it.nutrition);
+  const s = it && it.health_score != null ? it.health_score : null;
   return s === "" || s == null ? null : s;
 }
 function gradeOf(it){
@@ -591,15 +621,30 @@ function healthMatch(it){
    healthColor / nutriTable / nutriSummary 全部来自 site/shared.js，与公开广场 public.html
    共用同一份实现。要改展示逻辑就改 shared.js，不要在这里重复定义。 */
 
+const PRICE_LABELS = ["原价","实付","优惠","折扣"];
 function kvRows(it){
-  return [["生产日期",it.produced_date],["到期日期",it.expiry_date],["保质期",it.shelf_life],["使用方法",it.eating_method],
+  /* 价格三项：原价 / 实付 / 省下的差额（都取 item 级字段，实付缺省时靠原价-实价推） */
+  const orgV = (it.original_price!=null && String(it.original_price)!=="") ? Number(it.original_price) : null;
+  const paidV = (it.paid_price!=null && String(it.paid_price)!=="") ? Number(it.paid_price) : null;
+  const refPaid = (paidV!=null && !isNaN(paidV)) ? paidV : Number(it.price);
+  const saveV = (orgV!=null && !isNaN(orgV) && refPaid!=null && !isNaN(refPaid) && orgV>refPaid) ? orgV-refPaid : null;
+  const priceRows = (orgV!=null && !isNaN(orgV))
+    ? [
+        ["原价", money(orgV)],
+        ["实付", (refPaid!=null && !isNaN(refPaid)) ? money(refPaid) : null],
+        ["优惠", (saveV!=null && saveV>0) ? money(saveV) : null],
+        ["折扣", (saveV!=null && saveV>0) ? (refPaid/orgV*10).toFixed(1)+" 折" : null]
+      ]
+    /* 没原价且实付与牌价一致时不出价格行，避免老数据凭空多一个折叠块 */
+    : ((paidV!=null && !isNaN(paidV) && paidV !== (Number(it.price)||0)) ? [["实付", money(paidV)]] : []);
+  return priceRows.concat([["生产日期",it.produced_date],["到期日期",it.expiry_date],["保质期",it.shelf_life],["使用方法",it.eating_method],
     ["委托方",it.entrusting_party+(it.entrusting_address?" · "+it.entrusting_address:"")],
     ["生产商",it.manufacturer+(it.manufacturer_address?" · "+it.manufacturer_address:"")+(it.manufacturer_phone?" · "+it.manufacturer_phone:"")],
     ["产地",it.origin],["贮存条件",it.storage_condition],["许可证",it.license],["服务热线",it.service_hotline],
     ["过敏原",it.allergens],["温馨提示",it.tips],["配置/规格",it.specs],["适应症",it.indications],
     ["用法用量",it.dosage],["禁忌",it.contraindications],["不良反应",it.adverse_reactions],
     ["注意事项",it.cautions],["批准文号",it.approval_no],
-    ["图片描述",it.image_desc],["来源",it.source],["记录时间",it.created_at]]
+    ["图片描述",it.image_desc],["来源",it.source],["记录时间",it.created_at]])
     .filter(r=>r[1]!=null && String(r[1])!=="");
 }
 function kvHTML(rows){
@@ -671,11 +716,14 @@ function extraBlocks(it){
   const useRows = rows.filter(r=>r[0]==="使用方法");
   const bUse = useRows.length
     ? `<details class="extra"><summary>使用方法</summary>${kvHTML(useRows)}</details>` : "";
-  const other = rows.filter(r=>!moved.includes(r[0]));
+  const other = rows.filter(r=>!moved.includes(r[0]) && !PRICE_LABELS.includes(r[0]));
+  const priceRows = rows.filter(r=>PRICE_LABELS.includes(r[0]));
+  const bPrice = priceRows.length
+    ? `<details class="extra"><summary>价格明细</summary>${kvHTML(priceRows)}</details>` : "";
   const b3 = other.length
     ? `<details class="extra"><summary>其他信息</summary>${kvHTML(other)}</details>` : "";
   const bBuy = purchaseBlockHTML(it);
-  return (b1||bUse||b3||bBuy)?`<div class="blocks">${b1}${bUse}${b3}${bBuy}</div>`:"";
+  return (b1||bUse||bPrice||b3||bBuy)?`<div class="blocks">${b1}${bUse}${bPrice}${b3}${bBuy}</div>`:"";
 }
 
 function filtered(){
@@ -789,6 +837,18 @@ function cardBodyHTML(it, withDel){
   const grade = it.health_grade || (s!=null ? healthGrade(s) : null);
   const hp = s!=null ? `<span class="health-pill" style="background:${healthColor(s)}" title="${esc(it.health_level||GRADE_LABEL[grade]||"")}">${esc(grade||"")} · ${s}</span>` : "";
   const fn = it.flavor_name ? `<div class="flavor"><span>口味</span><b>${esc(it.flavor_name)}</b></div>` : "";
+  /* 原价 / 实付：数据在 item 级（不是 purchases 行），一次性录入没有购买记录时
+     也必须能看见，所以价格区直接渲染划线原价 + 实付与省下金额 */
+  const orgP = (it.original_price!=null && String(it.original_price)!=="") ? Number(it.original_price) : null;
+  const paidP = (it.paid_price!=null && String(it.paid_price)!=="") ? Number(it.paid_price) : null;
+  const baseP = Number(it.price)||0;
+  const hasOrg = orgP!=null && !isNaN(orgP) && orgP > baseP;
+  const hasPaid = paidP!=null && !isNaN(paidP) && paidP !== baseP;
+  const effPaid = hasPaid ? paidP : baseP;
+  const saveAmt = (hasOrg && effPaid!=null && !isNaN(effPaid)) ? orgP - effPaid : null;
+  const priceNote = (hasPaid || (saveAmt!=null && saveAmt>0))
+    ? `实付 ${money(effPaid)}${(saveAmt!=null && saveAmt>0)?` · 省 ${money(saveAmt)}`:""}`
+    : "";
   const acts = (delBtn||editBtn) ? `<div class="acts">${editBtn}${rebuyBtn}${delBtn}</div>` : "";
   return `<div class="thumb">${thumb}${srcTag}${acts}</div>
     <div class="body">
@@ -796,7 +856,8 @@ function cardBodyHTML(it, withDel){
       <div class="meta">${esc(it.category||"其他")}${it.subcategory?" · "+esc(it.subcategory):""}${it.brand?" · "+esc(it.brand):""}</div>
       ${it.standard_no?`<div class="std"><span>执行标准</span><b>${esc(it.standard_no)}</b></div>`:""}
       ${fn}
-      <div class="price">${money(it.price)}${(it.quantity&&it.quantity!==1)?`<span class="qty"> ×${it.quantity}</span>`:""}</div>
+      <div class="price">${money(it.price)}${hasOrg?`<span class="op" title="原价">${money(orgP)}</span>`:""}${(it.quantity&&it.quantity!==1)?`<span class="qty"> ×${it.quantity}</span>`:""}</div>
+      ${priceNote?`<div class="paid">${priceNote}</div>`:""}
       ${it.rating?`<div class="star">${starStr(it.rating)}</div>`:""}
       ${it.review?`<div class="review">${esc(it.review)}</div>`:""}
       ${nutriSummary(it.nutrition)}
@@ -957,22 +1018,88 @@ function delItem(id,name){
 /* ---- 0.1 多用户：数据加载 / 新增 / 编辑 / 设置 ---- */
 function api(path, opts={}){
   return fetch("/api"+path, Object.assign({headers:{"Content-Type":"application/json"}}, opts))
-    .then(r=>r.json());
+    .then(r=>r.text().then(t=>{
+      let d=null;
+      try{ d=JSON.parse(t); }
+      catch(e){
+        // 0.6.40：非 JSON 响应。真实来源有两种，以前都被 r.json() 吞成
+        // Safari 的「The string did not match the expected pattern.」，完全看不出原因：
+        // ① nginx 413（请求体超过限制）返回 HTML 错误页；② 上游异常 502/504。
+        // 注意：公开访问模型下 nginx 不再把 401 转 302 到登录页，页面也不再整页跳转，
+        // 所以这里不再有 r.redirected 分支（旧写法是本项目「一登录失效就被踢走」的根源）。
+        if(r.status===413) return {ok:false, error:"图片太大，超过服务端上传限制，请压缩后再传"};
+        if(r.status===401||r.status===403) return {ok:false, unauth:true, error:"未登录或登录已失效"};
+        return {ok:false, error:"服务端返回异常（HTTP "+r.status+"），请查看服务日志"};
+      }
+      // 接口层仍是按用户的强隔离：401 只是「这次请求不带有效身份」，页面继续正常渲染，
+      // 由调用方决定是否切到引导态（unauth 标记即可）。
+      if(d && typeof d==="object" && r.status===401) d.unauth=true;
+      return d;
+    }));
+}
+/* ---- 0.6.40 公开访问模型：页面层零拦截，未登录只做引导，绝不整页跳转 ----
+   约定：任何 401/403/「未登录」都不得触发 location.href / window.location 跳登录页；
+   页面照常渲染，顶部提示条 + 空态面板给出登录/注册入口，由用户自己点。 */
+let IS_GUEST=false;
+function setGuest(flag, note){
+  IS_GUEST=!!flag;
+  const b=document.getElementById("guestBanner");
+  if(!b) return;
+  b.hidden=!IS_GUEST;
+  const n=b.querySelector(".guest-note");
+  if(n){
+    n.innerHTML = note
+      ? "<b>👋 游客浏览状态</b>："+esc(note)
+      : "<b>👋 游客浏览状态</b>：页面和公开内容都是开放的，不用登录也能看；登录之后，这个页面才会显示你自己的记录。";
+  }
+  document.body.classList.toggle("guest", IS_GUEST);
+}
+/* 未登录引导态：KPI/图表清零 + 面板给出「去登录 / 注册账号 / 先逛公开广场」三个出口 */
+function renderGuestState(note){
+  setGuest(true, note);
+  items=[];
+  renderKpis([]); renderChips([]); renderCharts([]);
+  const c=document.getElementById("content");
+  if(c) c.innerHTML=`<div class="panel"><div class="empty guest-empty">
+      <p class="grow">🔓</p>
+      <p><b>你当前是未登录状态，这里不会显示任何个人记录</b></p>
+      <p>${note?esc(note):"页面与公开广场本来就开放，不用登录也能随便看；"}</p>
+      <p>要看自己的购物记录，登录或注册之后回到本页即可。</p>
+      <p style="margin-top:12px">
+        <a class="btn solid" href="/login.html">去登录</a>
+        <a class="btn" href="/register.html">注册账号</a>
+        <a class="btn" href="/public.html">先逛公开广场</a>
+      </p>
+    </div></div>`;
+}
+/* 需要登录才能用的操作（新增/导出/设置）：不拦截页面，只把用户引到提示条上的登录入口 */
+function requireLogin(action){
+  if(!IS_GUEST) return false;
+  setGuest(true, "「"+action+"」需要登录后才能使用，点右边的按钮登录或注册。");
+  const b=document.getElementById("guestBanner");
+  if(b){
+    b.scrollIntoView({behavior:"smooth", block:"center"});
+    b.classList.remove("flash"); void b.offsetWidth; b.classList.add("flash");
+  }
+  return true;
 }
 let ME_ID=null, ME_IS_ADMIN=false, ME_APIKEY="";
 function loadMe(){
   return api("/me").then(d=>{
-    if(d.ok){ ME_ID=d.id; ME_IS_ADMIN=!!d.is_admin; }
+    if(d.ok){ ME_ID=d.id; ME_IS_ADMIN=!!d.is_admin; setGuest(false); }
+    else if(d.unauth||d.error==="未登录") setGuest(true);
   }).catch(()=>{});
 }
 function loadItems(){
   api("/items")
     .then(d=>{
       if(d.ok){
+        setGuest(false);
         items=(d.items||[]).map(r=>({...r, images:r.images||[], tags:r.tags||[]}));
         initShopOptions(); render(); jumpToHash();
-      } else if(d.error==="未登录"){
-        location.href="/login.html";
+      } else if(d.unauth||d.error==="未登录"){
+        // 未登录：正常渲染页面 + 引导态，不再 location.href 跳登录页
+        renderGuestState();
       } else alert("加载失败："+(d.error||"未知错误"));
     })
     .catch(()=>alert("加载失败，请确认服务已运行"));
@@ -1099,22 +1226,102 @@ function updateImgHint(){
     document.getElementById("ocrTip").textContent="";
   }
 }
+/* 图片判定：只看 f.type 会把手机的 HEIC/HEIF 漏掉 —— 部分浏览器不认 image/heic、image/heif，
+   File.type 直接是空串。所以 type 不认识时按扩展名兜底。 */
+const IMG_EXT_RE=/\.(jpe?g|png|webp|gif|bmp|heic|heif|tiff?)$/i;
+function isImageFile(f){
+  if(!f) return false;
+  if(f.type && f.type.startsWith("image/")) return true;
+  return IMG_EXT_RE.test(f.name||"");
+}
 /* 选图后立刻上传归档：图片先存下来，保存记录时只提交路径。
    好处：编辑也能追加图片；中途放弃保存只会留下孤儿文件，不会产生空记录。 */
-function refreshImgName(){
+/* 0.6.39：上传前压缩。手机原图 3~8MB，base64 再涨约 1.33 倍，局域网和移动网络下既慢又容易撞
+   服务端/网关的体积上限。策略：大于 1.2MB 的图先用 <img> 解码（浏览器会按 EXIF 方向自动摆正，
+   不会出现「压缩后照片躺倒」），再 canvas 重编码成 JPEG：长边 2000 / 质量 0.85；产物仍 >2.5MB
+   时再压一档（长边 1600 / 质量 0.7）。
+   解不了码的（典型是 Chrome 里的 HEIC，浏览器本身不支持解码 HEVC）原样上传，交给后端 sips
+   转码 —— 不伪造压缩结果。 */
+const UP_SKIP_BYTES=1.2*1024*1024, UP_EDGE=2000, UP_Q=0.85;
+const UP_EDGE_HARD=1600, UP_Q_HARD=0.7, UP_HARD_BYTES=2.5*1024*1024;
+function decodeImageFile(file){
+  return new Promise((res,rej)=>{
+    const url=URL.createObjectURL(file);
+    const img=new Image();
+    img.onload=()=>{ URL.revokeObjectURL(url); res(img); };
+    img.onerror=()=>{ URL.revokeObjectURL(url); rej(new Error("decode failed")); };
+    img.src=url;
+  });
+}
+function canvasToJpegBlob(img, edge, q){
+  const iw=img.naturalWidth||img.width, ih=img.naturalHeight||img.height;
+  const scale=Math.min(1, edge/Math.max(iw,ih));
+  const w=Math.max(1,Math.round(iw*scale)), h=Math.max(1,Math.round(ih*scale));
+  const cv=document.createElement("canvas"); cv.width=w; cv.height=h;
+  const ctx=cv.getContext("2d");
+  ctx.fillStyle="#fff"; ctx.fillRect(0,0,w,h);   // 透明 PNG 转 JPEG 不铺白会变黑底
+  ctx.drawImage(img,0,0,w,h);
+  return new Promise(res=>cv.toBlob(b=>res(b),"image/jpeg",q));
+}
+async function compressForUpload(file){
+  const raw={blob:file, name:file.name||"", compressed:false};
+  if(!file.size || file.size<=UP_SKIP_BYTES) return raw;
+  let img;
+  try{ img=await decodeImageFile(file); }catch(e){ return raw; }
+  try{
+    let blob=await canvasToJpegBlob(img, UP_EDGE, UP_Q);
+    if(!blob) return raw;
+    if(blob.size>UP_HARD_BYTES){
+      const harder=await canvasToJpegBlob(img, UP_EDGE_HARD, UP_Q_HARD);
+      if(harder) blob=harder;
+    }
+    // 压完反而更大就放弃压缩（小图重编码会涨体积）
+    if(blob.size && blob.size<file.size){
+      return {blob, name:(file.name||"").replace(/\.[^.]+$/,"")+".jpg", compressed:true};
+    }
+  }catch(e){}
+  return raw;
+}
+
+async function refreshImgName(){
   const files=document.getElementById("fImg").files;
   if(!files || !files.length) return;
-  const arr=Array.from(files);
+  const arr=Array.from(files).filter(isImageFile);
+  if(!arr.length){
+    document.getElementById("fImg").value="";
+    alert("没识别到图片文件：支持 JPG / PNG / WebP / GIF / HEIC / HEIF 等格式");
+    return;
+  }
   uploading+=1; renderThumbs();
-  const reads=arr.map(f=>new Promise((res,rej)=>{
+  const els=document.getElementById("fImgName");
+  if(els) els.textContent="正在压缩并上传…";
+  // 先压缩再读成 base64：手机大图在这一步就能瘦掉一大半
+  let prepared;
+  try{
+    prepared=await Promise.all(arr.map(compressForUpload));
+  }catch(e){
+    prepared=arr.map(f=>({blob:f, name:f.name||"", compressed:false}));
+  }
+  const squeezed=prepared.filter(x=>x.compressed).length;
+  const before=arr.reduce((a,f)=>a+(f.size||0),0);
+  const after=prepared.reduce((a,x)=>a+(x.blob.size||0),0);
+  if(squeezed){
+    const kb=n=>Math.max(1,Math.round(n/1024));
+    const msg=`已压缩 ${squeezed} 张（${kb(before)}KB → ${kb(after)}KB）`;
+    if(els) els.textContent=msg;
+    window.__lastSqueezeTip=msg;
+  }
+  const reads=prepared.map(x=>new Promise((res,rej)=>{
     const rd=new FileReader();
     rd.onload=()=>res(String(rd.result).split(",")[1]);
     rd.onerror=rej;
-    rd.readAsDataURL(f);
+    rd.readAsDataURL(x.blob);
   }));
   Promise.all(reads).then(b64s=>
     api("/images",{method:"POST",body:JSON.stringify({
       images:b64s,
+      // 带上文件名：后端在商品名未填时拿它当存档名，格式嗅探失败时也用它兜底
+      filenames:prepared.map(x=>x.name||""),
       purchase_date:document.getElementById("fDate").value||undefined,
       name:document.getElementById("fName").value.trim()||undefined
     })})
@@ -1124,6 +1331,19 @@ function refreshImgName(){
     if(!d.ok){ renderThumbs(); alert("图片上传失败："+(d.error||"未知错误")); return; }
     (d.images||[]).forEach(x=>formImages.push(x));
     renderThumbs(); updateImgHint();
+    if(squeezed){
+      const el=document.getElementById("fImgName");
+      if(el) el.textContent=`已保存 ${formImages.length} 张图片（${window.__lastSqueezeTip}）`;
+    }
+    // 服务端把 HEIC/HEIF 真转成了 JPEG：提示一下，避免用户以为选错了
+    if(d.converted){
+      const el=document.getElementById("fImgName");
+      if(el) el.textContent=`已保存 ${formImages.length} 张图片（其中 ${d.converted} 张 HEIC/HEIF 已自动转成 JPG）`;
+    }
+    if(d.unconverted && d.unconverted.length){
+      alert(`有 ${d.unconverted.length} 张 HEIC/HEIF 转码失败，已按原格式保存（扩展名如实为 .heic/.heif，网页可能无法预览）：\n`
+        +d.unconverted.join("\n"));
+    }
     // 0.6.0：传完立刻自动识别，省掉手动点「识别并填充」这一步
     runOcr(true);
   }).catch(e=>{ uploading-=1; renderThumbs(); alert("图片上传失败："+e.message); });
@@ -1384,10 +1604,8 @@ function openSettings(){
         const s=d.system||{}, u=d.user||{};
         // 本人可见明文；只有拿不到时才回退到脱敏
         ME_APIKEY=u.apikey||"";
-        const box=document.getElementById("sTokenShow");
-        box.textContent=ME_APIKEY||u.apikey_masked||"（无法读取，请点重置）";
-        box.classList.toggle("masked", !ME_APIKEY);
         document.getElementById("sAllowReg").checked=(String(s.allow_register)==="1");
+        loadKeys();
       }
       if(me.is_admin){
         document.getElementById("adminSec").style.display="";
@@ -1400,38 +1618,119 @@ function openSettings(){
     });
   });
 }
-/* ---- API Key ---- */
-function copyToken(){
-  // 从变量取，不从 DOM 取：DOM 里可能是脱敏文本或带换行
-  const t=ME_APIKEY||"";
-  const msg=document.getElementById("tokenMsg");
-  if(!t){ msg.textContent="读不到 API Key，请关掉设置重开一次"; msg.style.color="var(--bad)"; return; }
-  const done=()=>{ msg.textContent="已复制到剪贴板 ✓"; msg.style.color="var(--good)"; };
-  if(navigator.clipboard && navigator.clipboard.writeText){
-    navigator.clipboard.writeText(t).then(done).catch(()=>{
-      msg.textContent="复制失败，请手动选中复制"; msg.style.color="var(--bad)";
+/* ---- MCP API Key（一用户多把，UUID4）---- */
+let NEW_KEY="";
+function escAttr(v){ return String(v==null?"":v).replace(/[&<>"']/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
+
+function loadKeys(){
+  const box=document.getElementById("keyListBox");
+  api("/apikeys").then(d=>{
+    if(!d.ok){ box.innerHTML='<div class="st-hint">读取失败：'+escAttr(d.error||"未知错误")+'</div>'; return; }
+    const list=d.keys||[];
+    if(!list.length){ box.innerHTML='<div class="st-hint">还没有 API Key，点上方「添加」创建</div>'; return; }
+    // Key 列直接显示完整明文（等宽、可选中），并给每行一个「复制」按钮；
+    // 老接口若只回 prefix（脱敏），则退化为展示 prefix 且复制按钮禁用。
+    const rows=list.map(k=>{
+      const full=k.api_key||"";
+      const shown=full||k.prefix||"";
+      const cell=full
+        ? `<span class="key-full" style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;user-select:text;-webkit-user-select:text;word-break:break-all">${escAttr(full)}</span>`
+        : `<span style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px">${escAttr(shown)}</span>`;
+      const btn=full
+        ? `<button class="ghost sm" type="button" data-copy="${escAttr(k.id)}">复制</button>`
+        : `<button class="ghost sm" type="button" disabled title="服务端未返回完整 Key">复制</button>`;
+      return `<tr>
+      <td>${escAttr(k.name||"-")}</td>
+      <td style="max-width:420px">${cell}</td>
+      <td>${escAttr(k.created_at||"-")}</td>
+      <td>${escAttr(k.last_used||"从未使用")}</td>
+      <td style="white-space:nowrap">${btn} <button class="ghost sm" type="button" data-del="${escAttr(k.id)}" data-name="${escAttr(k.name||"")}">删除</button></td>
+    </tr>`;}).join("");
+    box.innerHTML=`<table class="mini-table" style="width:100%;border-collapse:collapse;font-size:13px">
+      <thead><tr><th>备注名</th><th>Key</th><th>创建时间</th><th>最近使用</th><th>操作</th></tr></thead>
+      <tbody>${rows}</tbody></table>`;
+    box.querySelectorAll("button[data-del]").forEach(b=>{
+      b.onclick=()=>deleteKey(b.getAttribute("data-del"), b.getAttribute("data-name"));
     });
-  } else {
-    const ta=document.createElement("textarea");
-    ta.value=t; document.body.appendChild(ta); ta.select();
-    try{ document.execCommand("copy"); done(); }
-    catch(e){ msg.textContent="复制失败，请手动选中"; msg.style.color="var(--bad)"; }
-    document.body.removeChild(ta);
-  }
+    box.querySelectorAll("button[data-copy]").forEach(b=>{
+      const id=b.getAttribute("data-copy");
+      const hit=list.find(k=>String(k.id)===String(id));
+      b.onclick=()=>copyText(hit && hit.api_key ? hit.api_key : "",
+                             document.getElementById("tokenMsg"), b);
+    });
+  });
 }
-function resetToken(){
+
+function addKey(){
+  const name=document.getElementById("newKeyName").value||"";
   const msg=document.getElementById("tokenMsg");
-  if(!confirm("重置后旧 API Key 立即失效，MCP / CLI / skill 需重新配置。继续吗？")) return;
-  api("/token",{method:"POST",body:"{}"}).then(d=>{
+  api("/apikeys",{method:"POST",body:JSON.stringify({name})}).then(d=>{
     if(d.ok){
-      ME_APIKEY=d.apikey||"";
+      NEW_KEY=d.api_key||"";
       const box=document.getElementById("sTokenShow");
-      box.textContent=ME_APIKEY; box.classList.remove("masked");
-      msg.textContent="已重置 ✓ 新 API Key 已生效，MCP / CLI / skill 需更新配置"; msg.style.color="var(--good)";
+      box.style.display=""; box.textContent=NEW_KEY;
+      document.getElementById("keyCopyRow").style.display="";
+      document.getElementById("newKeyName").value="";
+      msg.textContent="已创建，点击「复制新 Key」或下方列表的「复制」即可复制（列表随时可查看完整值）"; msg.style.color="var(--good)";
+      loadKeys();
     } else {
-      msg.textContent=d.error||"重置失败"; msg.style.color="var(--bad)";
+      msg.textContent=d.error||"创建失败"; msg.style.color="var(--bad)";
     }
   });
+}
+
+function deleteKey(id, name){
+  const msg=document.getElementById("tokenMsg");
+  if(!confirm("删除后该 Key 立即失效，使用它的 MCP / 脚本需换新 Key。确认删除"+(name?("「"+name+"」"):"")+"？")) return;
+  api("/apikeys/delete",{method:"POST",body:JSON.stringify({id:String(id)})}).then(d=>{
+    if(d.ok){ msg.textContent="已删除 ✓"; msg.style.color="var(--good)"; loadKeys(); }
+    else { msg.textContent=d.error||"删除失败"; msg.style.color="var(--bad)"; }
+  });
+}
+
+/* 通用复制：优先 Clipboard API，不可用/被拒时降级到 execCommand，
+   再失败就明确提示「手动选中复制」，绝不静默失败。 */
+function copyText(text, msgEl, btn){
+  const msg=msgEl||document.getElementById("tokenMsg");
+  const tip=(t,good)=>{ if(msg){ msg.textContent=t; msg.style.color=good?"var(--good)":"var(--bad)"; } };
+  const flash=()=>{
+    if(!btn) return;
+    const old=btn.textContent;
+    btn.textContent="已复制";
+    setTimeout(()=>{ btn.textContent=old; }, 1200);
+  };
+  const t=text||"";
+  if(!t){ tip("没有可复制的 Key", false); return Promise.resolve(false); }
+  const legacy=()=>{
+    const ta=document.createElement("textarea");
+    ta.value=t;
+    ta.setAttribute("readonly","");
+    ta.style.position="fixed"; ta.style.top="-1000px"; ta.style.opacity="0";
+    document.body.appendChild(ta);
+    ta.select(); ta.setSelectionRange(0, t.length);
+    let ok=false;
+    try{ ok=document.execCommand("copy"); }catch(e){ ok=false; }
+    document.body.removeChild(ta);
+    return ok;
+  };
+  if(navigator.clipboard && navigator.clipboard.writeText){
+    return navigator.clipboard.writeText(t).then(()=>{
+      tip("已复制到剪贴板 ✓", true); flash(); return true;
+    }).catch(()=>{
+      if(legacy()){ tip("已复制（降级模式）✓", true); flash(); return true; }
+      tip("浏览器拒绝了剪贴板权限：请手动选中 Key 后按 ⌘C 复制", false); return false;
+    });
+  }
+  if(legacy()){ tip("已复制（降级模式）✓", true); flash(); return true; }
+  tip("当前浏览器不支持自动复制：请手动选中 Key 后按 ⌘C 复制", false);
+  return Promise.resolve(false);
+}
+
+function copyToken(){
+  const t=NEW_KEY||"";
+  const msg=document.getElementById("tokenMsg");
+  if(!t){ msg.textContent="没有可复制的新 Key，请先添加"; msg.style.color="var(--bad)"; return; }
+  copyText(t, msg, document.getElementById("tokenCopyBtn"));
 }
 /* ---- 改密 ---- */
 function savePassword(){
@@ -1445,8 +1744,10 @@ function savePassword(){
   api("/password",{method:"POST",
     body:JSON.stringify({old_password:oldp,new_password:p1})}).then(d=>{
     if(d.ok){
-      msg.textContent="已修改 ✓ 请用新密码重新登录"; msg.style.color="var(--good)";
-      setTimeout(()=>{ location.href="/login.html"; }, 1500);
+      msg.textContent="已修改 ✓ 密码已更新，下次登录请用新密码"; msg.style.color="var(--good)";
+      // 0.6.40：改密后不再整页跳登录页（页面层零拦截），只把界面切回未登录引导态；
+      // 用户自己点提示条上的「登录」才会离开本页。
+      renderGuestState("密码已修改，请用新密码重新登录；重新登录后本页会恢复显示你的记录。");
     } else {
       msg.textContent=d.error||"修改失败"; msg.style.color="var(--bad)";
     }
@@ -1546,7 +1847,13 @@ function logout(){
   // 否则页面跳走了 Cookie 还在，一刷新又自动登录回来（这就是之前「退不出去」的原因）
   api("/logout",{method:"POST",body:"{}"})
     .catch(()=>{})
-    .finally(()=>{ location.href="/login.html"; });
+    .finally(()=>{
+      // 0.6.40：退出后不再整页跳登录页，原地切到未登录引导态（页面本来就是公开可访问的）
+      const m=document.getElementById("settingsModal");
+      if(m) m.classList.remove("on");
+      ME_ID=null; ME_IS_ADMIN=false; ME_APIKEY="";
+      renderGuestState("已退出登录。页面和公开广场仍可浏览，登录后即可继续管理自己的记录。");
+    });
 }
 
 document.addEventListener("keydown",e=>{
@@ -1576,6 +1883,7 @@ document.querySelectorAll(".seg-btn").forEach(btn=>{
   };
 });
 document.getElementById("csvBtn").onclick=()=>{
+  if(requireLogin("导出 CSV")) return;
   const list=filtered();
   const head=["日期","分类","名称","品牌","价格","数量","渠道","评分","评价","标签","回购"];
   const esc2=v=>`"${String(v==null?"":v).replace(/"/g,'""')}"`;
@@ -1623,9 +1931,14 @@ document.getElementById("fRatingClear").onclick=()=>setRating(0);
     const fs=(e.dataTransfer&&e.dataTransfer.files)||[];
     if(!fs.length) return;
     // 拖拽的文件塞回 input，统一走 refreshImgName 的上传逻辑
+    const picked=Array.from(fs).filter(isImageFile);
+    if(!picked.length){
+      alert("没识别到图片文件：支持 JPG / PNG / WebP / GIF / HEIC / HEIF 等格式");
+      return;
+    }
     try{
       const dt=new DataTransfer();
-      Array.from(fs).forEach(f=>{ if(f.type.startsWith("image/")) dt.items.add(f); });
+      picked.forEach(f=>dt.items.add(f));
       inp.files=dt.files;
     }catch(err){ /* 老浏览器不支持 DataTransfer：忽略，用户可点选 */ }
     refreshImgName();
@@ -1635,7 +1948,7 @@ document.getElementById("manualBtn").onclick=()=>{ setEntryMode("new"); revealFi
 document.getElementById("reuseSearch").oninput=()=>renderReuseList();
 document.getElementById("logoutBtn").onclick=logout;
 document.getElementById("tokenCopyBtn").onclick=copyToken;
-document.getElementById("tokenResetBtn").onclick=resetToken;
+document.getElementById("keyAddBtn").onclick=addKey;
 document.getElementById("pwdSaveBtn").onclick=savePassword;
 document.getElementById("fVisibility").onchange=syncShareNote;
 document.getElementById("tabUsers").onclick=()=>switchUserTab(false);
