@@ -17,11 +17,13 @@ ShoppingLog MCP 工具集（协议无关的纯逻辑层）。
 
 import base64
 import json
+import threading
 import urllib.parse
 from pathlib import Path
 
 import health_score
 import version as version_info  # 版本号唯一来源：仓库根 VERSION 文件
+import shared.mcp_core as mcp_core  # 0.8.0 公共层：JSON-RPC 协议实现
 
 PROTOCOL_VERSION = "2024-11-05"
 SERVER_NAME = "shoppinglog"
@@ -583,12 +585,35 @@ HANDLERS = {
 }
 
 
-def _ok(rid, result):
-    return {"jsonrpc": "2.0", "id": rid, "result": result}
+# --------------------------------------------------------------------------
+# 协议层（0.8.0：与水电费侧共用 shared.mcp_core，本文件只留工具注册表）
+# --------------------------------------------------------------------------
+_SERVER = mcp_core.McpServer(
+    name=SERVER_NAME,
+    version=version_info.get_version,
+    tools=TOOLS,
+    handlers=HANDLERS,
+    protocol_version=PROTOCOL_VERSION,
+    # 购物侧历史口径：initialize 用服务端协议版本（不回显客户端），
+    # 只有 notifications/initialized 不回包，其它方法一律回包。
+    echo_client_protocol=False,
+    notification_by_absent_id=False,
+    # 工具处理器签名是 fn(api, args)：api 是调用方注入的回环回调。
+    # 用 thread-local 存放：ThreadingHTTPServer 每请求一线程，全局变量会串号。
+    call_handler=lambda fn, args: fn(_CTX.api, args),
+    result_wrapper=lambda result: mcp_core.json_result(result),
+    unknown_tool_code=-32602,
+    unknown_tool_message="未知工具: {name}",
+    unknown_method_message="不支持的方法: {method}",
+    # 购物侧额外支持 resources/list、prompts/list（返回空集合）
+    extra_methods={
+        "resources/list": lambda params: {"resources": []},
+        "prompts/list": lambda params: {"prompts": []},
+    },
+    exception_payload=lambda e: mcp_core.text_result(f"{type(e).__name__}: {e}", True),
+)
 
-
-def _err(rid, code, message):
-    return {"jsonrpc": "2.0", "id": rid, "error": {"code": code, "message": message}}
+_CTX = threading.local()
 
 
 def handle(req, api):
@@ -597,41 +622,8 @@ def handle(req, api):
     返回响应 dict；**通知类消息返回 None**（调用方不应回包）。
     `api` 是回调，由调用方提供（进程内回环 / 直连）。
     """
-    method = req.get("method")
-    rid = req.get("id")
-    params = req.get("params") or {}
-
-    if method == "initialize":
-        return _ok(rid, {
-            "protocolVersion": PROTOCOL_VERSION,
-            "capabilities": {"tools": {"listChanged": False}},
-            "serverInfo": {"name": SERVER_NAME, "version": version_info.get_version()},
-        })
-    if method in ("notifications/initialized", "initialized"):
-        return None
-    if method == "ping":
-        return _ok(rid, {})
-    if method == "tools/list":
-        return _ok(rid, {"tools": TOOLS})
-    if method == "tools/call":
-        name = params.get("name")
-        args = params.get("arguments") or {}
-        fn = HANDLERS.get(name)
-        if not fn:
-            return _err(rid, -32602, f"未知工具: {name}")
-        try:
-            result = fn(api, args)
-            return _ok(rid, {
-                "content": [{"type": "text",
-                             "text": json.dumps(result, ensure_ascii=False, indent=2)}],
-                "isError": False,
-            })
-        except Exception as e:
-            return _ok(rid, {
-                "content": [{"type": "text", "text": f"{type(e).__name__}: {e}"}],
-                "isError": True,
-            })
-    if method in ("resources/list", "prompts/list"):
-        key = "resources" if method.startswith("resources") else "prompts"
-        return _ok(rid, {key: []})
-    return _err(rid, -32601, f"不支持的方法: {method}")
+    _CTX.api = api
+    try:
+        return _SERVER.handle(req)
+    finally:
+        _CTX.api = None

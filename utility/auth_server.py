@@ -44,7 +44,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # 仓库根：shared/
 import db_backend  # noqa: E402
+import shared.auth as shared_auth        # noqa: E402  0.8.0 公共层：Cookie / 内部通道
+import shared.http as shared_http        # noqa: E402  0.8.0 公共层：响应 / 静态服务
+import shared.mcp_core as shared_mcp     # noqa: E402  0.8.0 公共层：MCP 协议层
 
 APP_DIR = db_backend.resolve_app_dir()
 DB_PATH = os.environ.get("UL_DB", str(APP_DIR / "data" / "utility.db"))
@@ -57,10 +61,11 @@ import bill_parser  # noqa: E402  （0.5.0 账单上传识别）
 import unified_auth  # noqa: E402  （0.7.0 统一用户体系桥接：向 ShoppingLog 校验身份）
 
 # 会话 Cookie：主站签发、两站共用。Path=/ 保证 /utility/ 请求自动携带。
-COOKIE_NAME = "shopping_token"
+# 常量统一来自 shared.auth（名字/属性只有一份定义，防两侧漂移）。
+COOKIE_NAME = shared_auth.COOKIE_NAME
 # 兼容旧站遗留的独立 Cookie：只读不写，读取后由主站校验其 token 是否仍有效
-LEGACY_COOKIE_NAMES = ("ul_token",)
-COOKIE_MAX_AGE = 15552000  # 180 天
+LEGACY_COOKIE_NAMES = shared_auth.LEGACY_COOKIE_NAMES
+COOKIE_MAX_AGE = shared_auth.COOKIE_MAX_AGE
 SESSION_LIFE = 180 * 24 * 3600
 
 # 本站对外暴露的路径前缀（nginx：/utility/ → 127.0.0.1:8099/）。
@@ -486,16 +491,12 @@ def auth_from_basic(headers):
 
 
 def _internal_ok(handler):
-    """内部通道校验：回环来源 + X-Internal-Token 常量时间比较（与主站同一套）。"""
-    import hmac
-    remote = (handler.client_address[0] if handler.client_address else "") or ""
-    if remote not in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
-        return False
-    expect = unified_auth.internal_token()
-    if not expect:
-        return False
-    got = handler.headers.get("X-Internal-Token") or ""
-    return hmac.compare_digest(got, expect)
+    """内部通道校验：回环来源 + X-Internal-Token 常量时间比较（与主站同一套）。
+
+    0.8.0 起判定逻辑在 shared.auth.internal_guard：两侧共用一份，
+    不会再出现「一边允许 ::1、另一边忘了写」这类漂移。
+    """
+    return shared_auth.internal_guard(handler, unified_auth.internal_token) is None
 
 
 def current_user(headers):
@@ -527,14 +528,9 @@ def send_login_page(handler, next_path=None):
     这里用 302 而不是渲染表单，是为了让地址栏停在登录页、登录后能回到原位置。
     """
     target = unified_auth.unified_login_url(next_path or handler.path or "/utility/")
-    handler.send_response(302)
-    handler.send_header("Location", target)
-    handler.send_header("Content-Type", "text/plain; charset=utf-8")
-    # 302 必须显式给 Content-Length（哪怕是 0）：缺这个头时部分客户端会一直等
-    # body 直到超时，表现为「页面卡住不跳转」。
-    handler.send_header("Content-Length", "0")
-    handler.send_header("Cache-Control", "no-store")
-    handler.end_headers()
+    # 302 必须显式带 Content-Length: 0（缺这个头时部分客户端会一直等 body 到超时，
+    # 表现为「页面卡住不跳转」）；shared.http 统一保证这一点。
+    shared_http.send_redirect(handler, target, cache_control="no-store")
 
 
 def send_data_js(handler, uid, username):
@@ -546,13 +542,9 @@ def send_data_js(handler, uid, username):
         "display_name": (row or {}).get("display_name") or username,
     }
     js = "window.UTILITY_DATA = " + json.dumps(data, ensure_ascii=False, separators=(",", ":")) + ";"
-    body = js.encode("utf-8")
-    handler.send_response(200)
-    handler.send_header("Content-Type", "application/javascript; charset=utf-8")
-    handler.send_header("Content-Length", str(len(body)))
-    handler.send_header("Cache-Control", "no-store")
-    handler.end_headers()
-    handler.wfile.write(body)
+    shared_http.send_bytes(handler, 200, js.encode("utf-8"),
+                           "application/javascript; charset=utf-8",
+                           cache_control="no-store")
 
 
 def _now_str():
@@ -564,27 +556,6 @@ def _now_str():
     return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime())
 
 
-def _json_default(o):
-    """json.dumps 兜底：datetime → 'YYYY-MM-DD HH:MM:SS'，其余转字符串"""
-    import datetime as _dt
-    if isinstance(o, (_dt.datetime, _dt.date)):
-        return o.isoformat(sep=" ") if isinstance(o, _dt.datetime) else o.isoformat()
-    return str(o)
-
-
-def _is_within(path, root):
-    """判断 path 是否位于 root 之内（含 root 本身）。
-
-    不能用 str.startswith()：站点目录名为 `site` 时，兄弟目录 `site_backup/`
-    同样满足前缀匹配，会被路径穿越绕过。用 os.path.commonpath 做真实边界判断。
-    """
-    try:
-        return os.path.commonpath([str(path), str(root)]) == str(root)
-    except ValueError:
-        # 不同盘符 / 相对与绝对路径混用时无法比较，视为越界
-        return False
-
-
 # 允许读取的额外根目录（运行期产物所在处，不在站点目录内）
 # 账单截图放在 <APP_DIR>/images/，站点通过 site/images 软链访问。
 # 软链指向站点目录之外，若按解析后的真实路径做边界检查会被误判越界，
@@ -592,64 +563,24 @@ def _is_within(path, root):
 EXTRA_ROOTS = (APP_DIR / "images",)
 
 
-def _decode_path(raw):
-    """URL 路径解码：把 %XX 转成原始字符。
-
-    必须解码，否则中文文件名（账单截图如「202610-水费-…jpg」）无法命中磁盘文件。
-    解码后仍由 serve_static 做边界检查，因此 %2e%2e%2f 这类编码过的穿越
-    会在解码后被 normpath 折叠并被 _is_within 拦下。
-    """
-    try:
-        return urllib.parse.unquote(raw, errors="strict")
-    except (UnicodeDecodeError, ValueError):
-        return raw
-
-
 def serve_static(handler, path):
-    # 路径规范化，防 ../ 跳出
-    norm = os.path.normpath(_decode_path(path).lstrip("/"))
-    # 用 abspath 而非 resolve()：保留软链结构，才能识别 site/images → images/ 的映射
-    full = Path(os.path.abspath(ROOT / norm))
-    # 边界检查基于「未解析软链」的路径 + 软链目标的白名单，二者取其一通过即可
-    roots = [ROOT.resolve()] + [r.resolve() for r in EXTRA_ROOTS if r.exists()]
-    if not any(_is_within(full, r) for r in roots):
-        handler.send_error(404)
-        return
-    if not full.exists() or full.is_dir():
-        handler.send_error(404)
-        return
-    # 软链目标还需单独校验：确保最终落在白名单内（防 site/images 软链被指到别处）
-    real = full.resolve()
-    if not any(_is_within(real, r) for r in roots):
-        handler.send_error(404)
-        return
-    import mimetypes
-    ctype = mimetypes.guess_type(str(full))[0] or "application/octet-stream"
-    body = full.read_bytes()
-    handler.send_response(200)
-    handler.send_header("Content-Type", ctype)
-    handler.send_header("Content-Length", str(len(body)))
-    if full.suffix in (".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".ico"):
-        handler.send_header("Cache-Control", "public, max-age=604800")
-    elif full.suffix == ".js":
-        handler.send_header("Cache-Control", "no-cache, must-revalidate")
-    handler.end_headers()
-    handler.wfile.write(body)
+    """静态文件服务（路径规范化 + 白名单 + 分后缀缓存，机制见 shared.http）。
+
+    ROOT 是随仓库的 site/ 模板目录，EXTRA_ROOTS 是运行目录里由 sync_site 同步出来的
+    图片/静态资源；两者都在白名单内，软链目标也要落在白名单内。
+    """
+    roots = [ROOT] + [r for r in EXTRA_ROOTS if r.exists()]
+    return shared_http.serve_static(handler, path, roots)
 
 
 def set_session_cookie(handler, token):
     """写统一会话 Cookie（名字与主站一致，Path=/ 使两个 Tab 共用一份登录态）。"""
-    handler.send_header("Set-Cookie",
-                        f"{COOKIE_NAME}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={COOKIE_MAX_AGE}")
+    handler.send_header("Set-Cookie", shared_auth.session_cookie(token))
 
 
 def clear_session_cookie_headers():
     """过期统一 Cookie 的 Set-Cookie 头（同时清掉历史 ul_token，避免残留生效）。"""
-    out = [f"{COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0",
-           f"{COOKIE_NAME}=; Path={PUBLIC_PREFIX}/; HttpOnly; SameSite=Lax; Max-Age=0"]
-    for n in LEGACY_COOKIE_NAMES:
-        out.append(f"{n}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0")
-    return out
+    return shared_auth.clear_session_cookie_headers(PUBLIC_PREFIX)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -679,10 +610,7 @@ class Handler(BaseHTTPRequestHandler):
             return {}
 
     def _redirect(self, location):
-        self.send_response(302)
-        self.send_header("Location", location)
-        self.send_header("Content-Length", "0")
-        self.end_headers()
+        shared_http.send_redirect(self, location)
 
     def _handle_logout(self):
         """退出登录：删本地会话记录 + 清统一 Cookie，回统一登录页。
@@ -700,12 +628,9 @@ class Handler(BaseHTTPRequestHandler):
             k, v = part.split("=", 1)
             if k.strip() == COOKIE_NAME or k.strip() in LEGACY_COOKIE_NAMES:
                 revoke_token(v.strip())
-        self.send_response(302)
-        self.send_header("Location", unified_auth.unified_login_url("/utility/"))
-        self.send_header("Content-Length", "0")
-        for h in clear_session_cookie_headers():
-            self.send_header("Set-Cookie", h)
-        self.end_headers()
+        shared_http.send_redirect(
+            self, unified_auth.unified_login_url("/utility/"),
+            extra_headers=[("Set-Cookie", h) for h in clear_session_cookie_headers()])
 
     def do_POST(self):
         path = self.path.split("?")[0]
@@ -794,19 +719,12 @@ class Handler(BaseHTTPRequestHandler):
     # 响应一律 JSON；失败用相应 HTTP 状态码，便于前端区分。
 
     def _json(self, obj, status=200):
-        # MySQL 后端返回的 DATETIME 是 datetime 对象，SQLite 是字符串 ——
-        # 直接用 json.dumps 会在 MySQL 下抛 TypeError（SQLite 环境测不出来）。
-        # 这里统一兜底序列化，保证双后端行为一致。
-        body = json.dumps(obj, ensure_ascii=False, default=_json_default).encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        self.wfile.write(body)
+        # 序列化与响应头统一交给 shared.http（default 兜底 MySQL 的 DATETIME，
+        # HEAD 请求只发头不发体），接口一律 no-store。
+        shared_http.send_json(self, status, obj, cache_control="no-store")
 
     def _json_err(self, msg, status=400):
-        self._json({"ok": False, "error": msg}, status)
+        shared_http.send_error_json(self, status, msg, cache_control="no-store")
 
     # ---------------- API Key 管理端点：薄代理到主站（0.7.1）----------------
     # 全站一套凭据后，`/api/apikeys*` 的真相在主站。这里只做转发，不落本地表，
@@ -856,12 +774,9 @@ class Handler(BaseHTTPRequestHandler):
             # 吊销成功了：本进程的 60s 正向缓存必须立刻清掉，否则刚删的 Key
             # 还能在这里继续用最多一分钟 —— 那与「任一处吊销即时生效」矛盾。
             unified_auth.cache_clear()
-        self.send_response(status)
-        self.send_header("Content-Type", rctype or "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(rbody)))
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        self.wfile.write(rbody)
+        shared_http.send_bytes(self, status, rbody,
+                               rctype or "application/json; charset=utf-8",
+                               cache_control="no-store")
 
     # ---------------- MCP Streamable HTTP 端点 ----------------
     # 复用 scripts/mcp_server.py 的工具层（同一份工具声明与实现），
@@ -872,9 +787,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _mcp_202(self):
         # 全部为通知（无 id）→ 202 Accepted 无响应体（Streamable HTTP 规范）
-        self.send_response(202)
-        self.send_header("Content-Length", "0")
-        self.end_headers()
+        shared_http.send_empty(self, 202)
 
     def _handle_mcp(self):
         user = current_user(self.headers)
@@ -925,7 +838,7 @@ class Handler(BaseHTTPRequestHandler):
                     if r is not None:
                         responses.append(r)
                 if responses:
-                    self._json(responses)
+                    self._json_mcp(responses)
                 else:
                     self._mcp_202()
             else:
@@ -938,9 +851,18 @@ class Handler(BaseHTTPRequestHandler):
                 if r is None:
                     self._mcp_202()
                 else:
-                    self._json(r)
+                    self._json_mcp(r)
         finally:
             mcp_server.set_request_user(None)
+
+    def _json_mcp(self, payload):
+        """MCP 响应：默认 application/json；MCP_SSE=1 且客户端要 event-stream 时走 SSE。"""
+        if shared_mcp.wants_sse(self.headers.get("Accept")):
+            shared_http.send_bytes(self, 200, shared_mcp.sse_frame(payload),
+                                   "text/event-stream",
+                                   cache_control="no-store")
+            return
+        self._json(payload)
 
     def _handle_api_get(self, path, uid, username):
         import utility as U
@@ -1267,19 +1189,10 @@ class Handler(BaseHTTPRequestHandler):
             if not ok:
                 self._json_err(msg, 400)
                 return
-            body = json.dumps({"ok": True, "message": msg},
-                              ensure_ascii=False).encode("utf-8")
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Content-Length", str(len(body)))
-            if new_token:
-                set_session_cookie(self, new_token)
-            else:
-                self.send_header("Set-Cookie",
-                                 f"{COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0")
-            self.end_headers()
-            self.wfile.write(body)
-            return
+            cookie = (shared_auth.session_cookie(new_token) if new_token
+                      else shared_auth.session_cookie("", max_age=0))
+            shared_http.send_json(self, 200, {"ok": True, "message": msg},
+                                  extra_headers={"Set-Cookie": cookie})
 
         m = re.match(r"^/api/families/(\d+)/members$", path)
         if m:
@@ -1315,14 +1228,25 @@ class Handler(BaseHTTPRequestHandler):
 
         self._json_err("未知接口", 404)
 
+    def do_HEAD(self):
+        """HEAD 与 GET 同路由，只是不写响应体。
+
+        0.8.0 修：此前 Handler 没有 do_HEAD，``BaseHTTPRequestHandler`` 直接回
+        ``501 Not Implemented``（监控/反向代理的健康检查与前端预检都会撞上）。
+        shared.http 的发送函数认 ``_head_request`` 标记：头照发（含 Content-Length），
+        body 不写。
+        """
+        self._head_request = True
+        try:
+            self.do_GET()
+        finally:
+            self._head_request = False
+
     def do_GET(self):
         path = self.path.split("?")[0]
         if path in ("/mcp", "/api/mcp"):
-            # MCP 只支持 POST（SSE 流式响应暂不提供）
-            self.send_response(405)
-            self.send_header("Allow", "POST")
-            self.send_header("Content-Length", "0")
-            self.end_headers()
+            # MCP 只支持 POST（SSE 流式响应默认关闭，见 shared.mcp_core）
+            shared_http.send_empty(self, 405, extra_headers={"Allow": "POST"})
             return
         if path in ("/login", "/login.html", "/register", "/register.html"):
             # 统一入口后本站没有独立登录/注册页：一律指到 ShoppingLog 的 /login.html
@@ -1347,10 +1271,8 @@ class Handler(BaseHTTPRequestHandler):
             self._json_err(unauth_error(self.headers), 401)
             return
         if path.endswith((".js", ".json", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".ico", ".css")):
-            self.send_response(401)
-            self.send_header("WWW-Authenticate", 'Basic realm="UtilityLog Private"')
-            self.send_header("Content-Length", "0")
-            self.end_headers()
+            shared_http.send_empty(
+                self, 401, extra_headers={"WWW-Authenticate": 'Basic realm="UtilityLog Private"'})
         else:
             # 0.7.0：不再有本站登录页，302 到统一登录页（带 next 回跳）
             send_login_page(self, public_path(path))

@@ -50,6 +50,13 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+# 仓库根加入 sys.path：shared/ 公共层放在仓库根（运行目录只有数据，没有代码）
+_SELF_DIR = Path(__file__).resolve().parent
+_REPO_ROOT = _SELF_DIR.parent
+for _p in (str(_REPO_ROOT), str(_SELF_DIR)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
 import db
 import shop  # 复用分表路由 / 图片归档 / 行转换
 import local_ocr
@@ -57,15 +64,20 @@ import health_group
 import health_score
 import mcp_tools
 import version as version_info  # 版本号唯一来源：仓库根 VERSION 文件
+import shared.auth as auth            # 0.8.0 公共层：密码 / Cookie / 内部通道
+import shared.config as shared_config
+import shared.http as http_util
+import shared.mcp_core as mcp_core    # 0.8.0 公共层：MCP 协议层
 
 ROOT = Path(os.environ.get("SHOPLOG_ROOT", Path(__file__).resolve().parent.parent))
 # 源码目录（与运行目录 ROOT 分离）：表结构定义文件在源码里，运行目录只有数据
 SRC_ROOT = Path(__file__).resolve().parent.parent
 SCHEMA_SQL = SRC_ROOT / "docs" / "schema.sql"
 DB = ROOT / "data" / "shopping.db"
-COOKIE_NAME = "shopping_token"
-COOKIE_MAX_AGE = 15552000  # 180 天
-TOKEN_BYTES = 32
+# 会话常量统一来自 shared.auth（两个 Tab 共用一份登录态，不允许各写各的）
+COOKIE_NAME = auth.COOKIE_NAME
+COOKIE_MAX_AGE = auth.COOKIE_MAX_AGE
+TOKEN_BYTES = auth.TOKEN_BYTES
 
 # 公开广场允许暴露的字段白名单。
 # 原则：**购买记录不公开**（价格、购买日期、渠道、地点、数量等），
@@ -317,32 +329,22 @@ def connect():
 def internal_auth_token() -> str:
     """回环互通共享密钥（UtilityLog 内部通道用）。
 
-    优先级：环境变量 SHOPLOG_INTERNAL_TOKEN > config.local.json 的
-    ``internal_auth_token``。未配置时该通道整体关闭（返回空串），
-    主站登录/会话/API Key 都不受影响。
+    0.8.0 起读取逻辑收敛到 shared.config：环境变量 SHOPLOG_INTERNAL_TOKEN >
+    config.local.json 的 ``internal_auth_token``。未配置时该通道整体关闭（返回空串），
+    主站登录 / 会话 / API Key 都不受影响。
     """
-    v = (os.environ.get("SHOPLOG_INTERNAL_TOKEN") or "").strip()
-    if v:
-        return v
-    try:
-        cfg_file = ROOT / "config.local.json"
-        if cfg_file.exists():
-            cfg = json.loads(cfg_file.read_text(encoding="utf-8"))
-            return str(cfg.get("internal_auth_token") or "").strip()
-    except Exception:
-        pass
-    return ""
+    return shared_config.ShoppingSettings(ROOT).internal_token
 
 
 # --------------------------------------------------------------------------
-# 密码策略
+# 密码策略（实现统一在 shared.auth，两侧同一份）
 # --------------------------------------------------------------------------
 PWD_MIN = 8
 PWD_MAX = 128
 
 
 def check_password_strength(pw: str) -> str | None:
-    """密码复杂度校验。返回错误信息；通过则返回 None。
+    """密码复杂度校验（0.8.0 起委托 shared.auth，规则与文案不变）。
 
     规则（与前端提示保持一致）：
       - 长度 8-128
@@ -350,61 +352,21 @@ def check_password_strength(pw: str) -> str | None:
       - 不得为纯重复字符（如 aaaaaaaa / 11111111）
       - 不得包含用户名（由调用方单独校验）
     """
-    if not isinstance(pw, str):
-        return "密码格式错误"
-    if len(pw) < PWD_MIN:
-        return f"密码至少 {PWD_MIN} 位"
-    if len(pw) > PWD_MAX:
-        return f"密码最多 {PWD_MAX} 位"
-    kinds = 0
-    if re.search(r"[A-Za-z]", pw):
-        kinds += 1
-    if re.search(r"\d", pw):
-        kinds += 1
-    if re.search(r"[^A-Za-z0-9]", pw):
-        kinds += 1
-    if kinds < 2:
-        return "密码需包含字母、数字、符号中的至少两类"
-    if len(set(pw)) == 1:
-        return "密码不能为重复字符"
-    return None
+    return auth.check_password_strength(pw, min_len=PWD_MIN, max_len=PWD_MAX)
 
 
 def hash_password(password: str) -> str:
-    salt = secrets.token_hex(16)
-    h = hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt), 120_000)
-    return f"pbkdf2_sha256${salt}${h.hex()}"
+    """``pbkdf2_sha256$salt$hash``（3 段 / 120000 次迭代），实现见 shared.auth。"""
+    return auth.hash_password(password)
 
 
 def verify_password(password_hash: str, password: str) -> bool:
-    """校验 PBKDF2 密码哈希，兼容两种历史格式。
-
-    * 3 段（本仓库 hash_password 产物）：``pbkdf2_sha256$salt$hash``，迭代次数固定 120000
-    * 4 段（UtilityLog 老账号产物）：``pbkdf2_sha256$iters$salt$hash``
+    """校验 PBKDF2 哈希，兼容 3 段与 4 段（iters）两种历史格式，见 shared.auth。
 
     统一用户体系后两人共用一个 users 表，两种格式必须都能登录，
     否则历史上的 utility 账号会在合并登录页里被判为密码错误。
     """
-    if not password_hash or password is None:
-        return False
-    try:
-        parts = password_hash.split("$")
-        if not parts or parts[0] != "pbkdf2_sha256":
-            return False
-        if len(parts) == 3:
-            _, salt, hx = parts
-            iters = 120_000
-        elif len(parts) == 4:
-            _, iters_s, salt, hx = parts
-            iters = int(iters_s)
-            if iters <= 0 or iters > 2_000_000:
-                return False
-        else:
-            return False
-        h = hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt), iters)
-        return hmac.compare_digest(h.hex(), hx)
-    except Exception:
-        return False
+    return auth.verify_password(password_hash, password)
 
 
 def get_setting(conn, key, default=None):
@@ -418,27 +380,18 @@ def set_setting(conn, key, value):
 
 
 def token_from_request(handler) -> str | None:
-    auth = handler.headers.get("Authorization", "")
-    if auth.lower().startswith("bearer "):
-        return auth.split(" ", 1)[1].strip()
-    cookies = handler.headers.get("Cookie", "")
-    m = re.search(rf"{COOKIE_NAME}=([^;]+)", cookies)
-    return m.group(1) if m else None
+    """Bearer 优先、再看 Cookie（兼容既有脚本用登录 token 调 REST）。"""
+    return auth.token_from_request(handler)
 
 
 def bearer_from_request(handler) -> str | None:
     """只取 Authorization: Bearer 的值（MCP / CLI / skill 的通道）。"""
-    auth = handler.headers.get("Authorization", "")
-    if auth.lower().startswith("bearer "):
-        return auth.split(" ", 1)[1].strip()
-    return None
+    return auth.bearer_from_request(handler)
 
 
 def cookie_from_request(handler) -> str | None:
     """只取网页会话 Cookie 的值（浏览器通道）。"""
-    cookies = handler.headers.get("Cookie", "")
-    m = re.search(rf"{COOKIE_NAME}=([^;]+)", cookies)
-    return m.group(1) if m else None
+    return auth.cookie_from_request(handler)
 
 
 # 401 文案：必须让调用方（含 AI 客户端）一眼看清是「该换 apikey 了」，
@@ -1345,23 +1298,13 @@ def save_uploaded_images(imgs, purchase_date=None, name=None, report=None, filen
 # --------------------------------------------------------------------------
 class Handler(BaseHTTPRequestHandler):
     def _send(self, code, payload, extra_headers=None):
-        # default=str：MySQL 后端会把 DATETIME 返回成 datetime 对象，直接 dumps 会 TypeError
-        # （SQLite 下是字符串，测不出来）；统一兜底保证双后端行为一致。
-        body = json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8")
-        self.send_response(code)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        for k, v in (extra_headers or {}).items():
-            self.send_header(k, v)
-        self.end_headers()
-        self.wfile.write(body)
+        # 序列化与响应头统一由 shared.http 负责（default=str 兜底 MySQL 的
+        # DATETIME/DECIMAL，HEAD 请求自动只发头不发体）
+        http_util.send_json(self, code, payload, extra_headers=extra_headers)
 
     def _send_redirect(self, location, extra_headers=None):
-        self.send_response(302)
-        self.send_header("Location", location)
-        for k, v in (extra_headers or {}).items():
-            self.send_header(k, v)
-        self.end_headers()
+        # 302 必须显式 Content-Length: 0，否则 HTTP/1.1 长连接下客户端会一直等响应体
+        http_util.send_redirect(self, location, extra_headers=extra_headers)
 
     def _read_json(self):
         length = int(self.headers.get("Content-Length") or 0)
@@ -1405,6 +1348,19 @@ class Handler(BaseHTTPRequestHandler):
             self._handle_internal_list_users()
         else:
             self._send(404, {"ok": False, "error": "not found"})
+
+    # ---------------- HEAD ----------------
+    def do_HEAD(self):
+        """HEAD 与 GET 同一套路由，只是不写响应体（0.8.0 修：此前直接 501）。
+
+        shared.http 的发送函数会读 ``_head_request`` 标记：头照常发（含
+        Content-Length），body 不写。因此 nginx / 监控的探活请求不再报 501。
+        """
+        self._head_request = True
+        try:
+            self.do_GET()
+        finally:
+            self._head_request = False
 
     def _handle_me(self):
         user = get_user(self)
@@ -1788,28 +1744,23 @@ class Handler(BaseHTTPRequestHandler):
             conn.close()
         self._send(200, {"ok": True, "username": u["username"], "token": new_token,
                          "apikey": u.get("apikey") or ""}, extra_headers={
-            "Set-Cookie": f"{COOKIE_NAME}={new_token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={COOKIE_MAX_AGE}",
+            "Set-Cookie": auth.session_cookie(new_token),
         })
 
     # ---- 内部：用户名密码校验（UtilityLog Basic 兼容通道） ----
     def _internal_guard(self):
-        """内部通道三重防线：回环来源 + 共享密钥 + 通道已配置。
+        """内部通道三重防线：回环来源 + 共享密钥 + 通道已配置（判定逻辑见 shared.auth）。
 
         返回 True 表示放行；否则已经把 403 写回去了。
         """
-        remote = (self.client_address[0] if self.client_address else "") or ""
-        if remote not in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
-            self._send(403, {"ok": False, "error": "forbidden"})
-            return False
-        expect = internal_auth_token()
-        if not expect:
+        reason = auth.internal_guard(self, internal_auth_token())
+        if reason is None:
+            return True
+        if reason == "disabled":
             self._send(403, {"ok": False, "error": "internal channel disabled"})
-            return False
-        got = self.headers.get("X-Internal-Token") or ""
-        if not hmac.compare_digest(got, expect):
+        else:
             self._send(403, {"ok": False, "error": "forbidden"})
-            return False
-        return True
+        return False
 
     def _handle_internal_verify_password(self):
         """给同机 UtilityLog 进程用的**只校验、不签发**接口。
@@ -2661,7 +2612,7 @@ class Handler(BaseHTTPRequestHandler):
            网页退出不应该把命令行那边一起踢下线。
         """
         self._send(200, {"ok": True}, extra_headers={
-            "Set-Cookie": f"{COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0",
+            "Set-Cookie": auth.session_cookie("", max_age=0),
         })
 
     # ---- MCP 端点（JSON-RPC over HTTP） ----
@@ -2700,6 +2651,9 @@ class Handler(BaseHTTPRequestHandler):
 
         支持单条与批量消息；通知类（无 id）返回 202 且不回 body。
         鉴权与其它接口一致：Bearer 或 Cookie，且必须是启用状态的账号。
+
+        0.8.0：协议实现在 shared.mcp_core（与水电费侧共用一份），本方法只负责
+        HTTP 层——读 body、批量拆分、按需回 JSON 或 SSE。
         """
         body = self._read_json()
         if body is None:
@@ -2711,11 +2665,24 @@ class Handler(BaseHTTPRequestHandler):
                 resp = mcp_tools.handle(item, self._mcp_api)
                 if resp is not None:
                     out.append(resp)
+            if mcp_core.wants_sse(self.headers.get("Accept")):
+                return self._send_sse(out)
             return self._send(200, out)
         resp = mcp_tools.handle(body, self._mcp_api)
         if resp is None:
             return self._send(202, {"ok": True})
+        if mcp_core.wants_sse(self.headers.get("Accept")):
+            return self._send_sse(resp)
         self._send(200, resp)
+
+    def _send_sse(self, payload):
+        """SSE 回包（仅当 MCP_SSE=1 且客户端 Accept 含 text/event-stream）。
+
+        默认关闭：0.7.2 及以前一律回 application/json，为不改变既有客户端行为，
+        SSE 需要显式打开（见 docs/MCP.md）。
+        """
+        http_util.send_bytes(self, 200, mcp_core.sse_frame(payload), "text/event-stream",
+                             extra_headers={"Cache-Control": "no-store"})
 
     # ---- 修改自己的密码 ----
     @require_user
@@ -2744,7 +2711,7 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             conn.close()
         self._send(200, {"ok": True, "token": new_token}, extra_headers={
-            "Set-Cookie": f"{COOKIE_NAME}={new_token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={COOKIE_MAX_AGE}",
+            "Set-Cookie": auth.session_cookie(new_token),
         })
 
     # ---- 重置自己的 API Key（0.6.31：与会话 token 解耦后，这里是唯一轮换入口） ----
@@ -2761,7 +2728,7 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             conn.close()
         self._send(200, {"ok": True, "token": new_token, "apikey": new_apikey}, extra_headers={
-            "Set-Cookie": f"{COOKIE_NAME}={new_token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={COOKIE_MAX_AGE}",
+            "Set-Cookie": auth.session_cookie(new_token),
         })
 
     # ---- MCP API Key 管理（一用户多把，UUID4）----
@@ -2965,7 +2932,8 @@ def list_mcp_keys(user_id):
 
 
 def create_mcp_key(user_id, name=None):
-    key = str(uuid.uuid4())
+    # 生成逻辑统一在 shared.auth（UUID4，格式与历史 Key 一致）
+    key = auth.new_uuid4_apikey()
     name = (name or "").strip()[:64] or ("key-" + key[:8])
     conn = connect()
     try:

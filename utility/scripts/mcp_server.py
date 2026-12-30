@@ -53,12 +53,28 @@ import traceback
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))  # 仓库根：shared/
 
 import utility as U  # noqa: E402
+import shared.mcp_core as mcp_core  # noqa: E402  0.8.0 公共层：JSON-RPC 协议实现
 
 SERVER_NAME = "utilitylog"
-# 版本号与项目整体版本保持一致（0.5.5），不要各写各的
-SERVER_VERSION = "0.5.5"
+
+
+def _project_version():
+    """项目版本号：仓库根 VERSION 文件（与前端徽标、/api/version 同源）。
+
+    0.8.0 起不再在本文件硬编码版本串——历史上这里写死过 0.5.5，
+    随后发布 0.7.x 时忘了同步，MCP 的 serverInfo 就一直报旧版本。
+    """
+    try:
+        return (Path(__file__).resolve().parent.parent.parent / "VERSION").read_text(
+            encoding="utf-8").strip() or "0.8.0"
+    except OSError:
+        return "0.8.0"
+
+
+SERVER_VERSION = _project_version()
 
 
 # MySQL 后端返回 DATETIME/DECIMAL 对象，SQLite 返回字符串/浮点 ——
@@ -607,60 +623,48 @@ HANDLERS = {
 # JSON-RPC 分发
 # ---------------------------------------------------------------------------
 
+def _exception_payload(exc):
+    """工具异常 → MCP 结果块。
+
+    * ``SystemExit``：utility.py 内部一律用 ``sys.exit(1)`` 表达「操作被拒绝」
+      （用户不存在、家庭不可见、id 跨表冲突等）。SystemExit 不是 Exception，
+      不拦下会一路穿到最外层把长驻 MCP 进程打死 —— 一次误调用全挂不可接受。
+    * 其它异常：只回笼统文案，细节写 stderr（不要把栈或内部细节吐给客户端）。
+    """
+    traceback.print_exc(file=sys.stderr)
+    if isinstance(exc, SystemExit):
+        return _err("操作被拒绝：请检查用户名/家庭是否存在，以及是否有权限")
+    return _err("工具执行异常，详见服务端 stderr 日志")
+
+
+# ---------------------------------------------------------------------------
+# 协议层（0.8.0：与购物侧共用 shared.mcp_core，本文件只留工具注册表与实现）
+# ---------------------------------------------------------------------------
+_SERVER = mcp_core.McpServer(
+    name=SERVER_NAME,
+    version=SERVER_VERSION,
+    tools=TOOLS,
+    handlers=HANDLERS,
+    protocol_version=DEFAULT_PROTOCOL,
+    # 水电费历史口径：initialize 回显客户端协议版本（缺省 2024-11-05）、
+    # 没有 id 的消息一律视为通知不回包；工具处理器返回的就是完整结果块。
+    echo_client_protocol=True,
+    notification_by_absent_id=True,
+    result_wrapper=None,
+    unknown_tool_code=-32601,
+    unknown_tool_message="未知工具: {name}",
+    unknown_method_message="未知方法: {method}",
+    exception_payload=_exception_payload,
+)
+
+
 def handle(msg):
-    """处理一条 JSON-RPC 消息，返回响应 dict 或 None（通知无响应）"""
-    method = msg.get("method")
-    msg_id = msg.get("id")
-    params = msg.get("params") or {}
+    """处理一条 JSON-RPC 消息，返回响应 dict 或 None（通知无响应）。
 
-    # 通知（无 id）不回复
-    is_notification = "id" not in msg
-
-    if method == "initialize":
-        result = {
-            "protocolVersion": params.get("protocolVersion", DEFAULT_PROTOCOL),
-            "capabilities": {"tools": {"listChanged": False}},
-            "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
-        }
-        return None if is_notification else {
-            "jsonrpc": "2.0", "id": msg_id, "result": result}
-
-    if method in ("notifications/initialized", "initialized"):
-        return None
-
-    if method == "ping":
-        return None if is_notification else {
-            "jsonrpc": "2.0", "id": msg_id, "result": {}}
-
-    if method == "tools/list":
-        return None if is_notification else {
-            "jsonrpc": "2.0", "id": msg_id, "result": {"tools": TOOLS}}
-
-    if method == "tools/call":
-        name = params.get("name")
-        args = params.get("arguments") or {}
-        fn = HANDLERS.get(name)
-        if fn is None:
-            return {"jsonrpc": "2.0", "id": msg_id,
-                    "error": {"code": -32601, "message": f"未知工具: {name}"}}
-        try:
-            payload = fn(args)
-        except SystemExit:
-            # utility.py 内部一律用 sys.exit(1) 表达「操作被拒绝」（用户不存在、
-            # 家庭不可见、id 跨表冲突等）。SystemExit 不是 Exception，
-            # 若不在这里拦下，它会一路穿到最外层把整个 MCP 服务进程打死 ——
-            # 对长驻服务来说，一次误调用就全挂是不可接受的。
-            traceback.print_exc(file=sys.stderr)
-            payload = _err("操作被拒绝：请检查用户名/家庭是否存在，以及是否有权限")
-        except Exception:
-            traceback.print_exc(file=sys.stderr)
-            payload = _err("工具执行异常，详见服务端 stderr 日志")
-        return {"jsonrpc": "2.0", "id": msg_id, "result": payload}
-
-    if is_notification:
-        return None
-    return {"jsonrpc": "2.0", "id": msg_id,
-            "error": {"code": -32601, "message": f"未知方法: {method}"}}
+    协议细节（initialize / tools/list / tools/call / 错误码 / id 透传）在
+    shared.mcp_core，本函数只是对外保持原有函数名的入口。
+    """
+    return _SERVER.handle(msg)
 
 
 def send(obj):

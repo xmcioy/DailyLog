@@ -20,9 +20,25 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))  # 仓库根：shared/
 import db_backend
+import shared.auth as shared_auth
 
-__version__ = "0.6.0"
+def _read_repo_version() -> str:
+    """0.8.0：版本号唯一来源改为仓库根 VERSION，全项目一个号。
+
+    原先这里硬编码 "0.6.0"，monorepo 合并后与主站 VERSION 逐渐漂移
+    （主站已到 0.7.x / 0.8.0，水电费还报 0.6.0，运维排查时容易误判版本）。
+    读不到时回退到固定串，保证独立运行（例如只拷 utility/ 目录）不会崩。
+    """
+    try:
+        v = (Path(__file__).resolve().parents[2] / "VERSION").read_text(encoding="utf-8").strip()
+        return v or "0.8.0"
+    except Exception:
+        return "0.8.0"
+
+
+__version__ = _read_repo_version()
 
 APP_DIR = db_backend.resolve_app_dir()
 DB_PATH = os.environ.get("UL_DB", str(APP_DIR / "data" / "utility.db"))
@@ -93,14 +109,16 @@ def require_user(username, cmd):
 
 
 def hash_password(password: str) -> str:
-    """历史注册用的 PBKDF2 4 段格式（0.7.0 起仅迁移脚本/测试使用）。
+    """历史注册用的密码哈希（0.7.0 起仅迁移脚本/测试使用）。
 
-    真正的密码校验在 ShoppingLog；这里保留是为了让老的
-    ``register`` 子命令在离线测试时仍能生成合法哈希。
+    真正的密码校验在 ShoppingLog；这里保留是为了让老的 ``register`` 子命令
+    在离线测试时仍能生成合法哈希。
+
+    0.8.0 起生成格式与全站统一：``pbkdf2_sha256$salt$hash``（3 段 / 120000 次迭代），
+    实现见 shared.auth。两侧共用一份后，不再出现「水电费生成的 4 段 vs 主站 3 段」
+    的两套产物；4 段旧哈希仍然可校验（shared.auth.verify_password 兼容）。
     """
-    salt = secrets.token_bytes(16)
-    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 120000)
-    return f"pbkdf2_sha256$120000${salt.hex()}${digest.hex()}"
+    return shared_auth.hash_password(password)
 
 
 def _schema_file(name):
