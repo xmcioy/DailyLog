@@ -41,6 +41,10 @@ English: [README.en.md](README.en.md)
 - 水电费库保留 `unified_users` 镜像表（`id` / `username` / `display_name` / `is_active` / `synced_at`），
   登录成功后按主站 id 幂等 upsert；存量业务表靠迁移脚本对齐，见下节。
 - 密码格式双向兼容：主站 3 段 `pbkdf2_sha256$salt$hash`，老 UtilityLog 4 段 `pbkdf2_sha256$iters$salt$hash`。
+- **长期凭据（MCP / CLI API Key）也只有一套**：0.7.1 起 `shoppinglog.mcp_apikeys` 是唯一真相，
+  水电费后端的 `Bearer` 一律交主站 `/api/auth/verify-apikey` 校验，本地 `mcp_apikeys` / `api_tokens`
+  只留档不参与鉴权；两边的 `/api/apikeys*` 是同一个接口（水电费侧代理到主站），
+  任一 Tab 新增或吊销即时对两边生效。
 
 ## 存量数据迁移（旧 UtilityLog → 统一用户 id）
 

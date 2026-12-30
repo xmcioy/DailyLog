@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-30 11:19:50",
+  "generated_at": "2026-12-30 20:22:32",
   "host": "127.0.0.1:18088",
   "total": 34,
   "passed": 34,
@@ -72,7 +72,7 @@
       "step": "D1",
       "name": "迁移脚本 --dry-run",
       "expect": "退出码 0，打印映射明细与影响行数，不写库",
-      "actual": "rc=0；[结论] dry-run：计划影响 46 行，未写库、未备份",
+      "actual": "rc=0；[结论] dry-run：计划影响 45 行，未写库、未备份",
       "pass": true,
       "note": "输出见 e2e-artifacts/migrate-dry-run.txt"
     },
@@ -80,7 +80,7 @@
       "step": "D2",
       "name": "dry-run 不落备份",
       "expect": "backups/ 无新增文件",
-      "actual": "dry-run 前 2 个，之后 2 个，新增 0 个",
+      "actual": "dry-run 前 0 个，之后 0 个，新增 0 个",
       "pass": true,
       "note": ""
     },
@@ -88,7 +88,7 @@
       "step": "E1",
       "name": "迁移脚本真实执行",
       "expect": "退出码 0，输出映射明细与影响行数",
-      "actual": "rc=0；[结论] 迁移完成：1 个用户、92 行已重映射，1 个统一用户写入 unified_users 镜像表",
+      "actual": "rc=0；[结论] 迁移完成：1 个用户、90 行已重映射，1 个统一用户写入 unified_users 镜像表",
       "pass": true,
       "note": "输出见 e2e-artifacts/migrate-apply.txt"
     },
@@ -96,7 +96,7 @@
       "step": "E2",
       "name": "执行前自动备份",
       "expect": "backups/ 下生成带时间戳的 JSON 快照",
-      "actual": "migrate_unified_users_20261230-111949.json (54729 字节)",
+      "actual": "migrate_unified_users_20261230-202231.json (54082 字节)",
       "pass": true,
       "note": ""
     },
@@ -104,7 +104,7 @@
       "step": "E3",
       "name": "备份内容完整性",
       "expect": "含 meta + 计划 + 受影响行快照（不落密码类数据）",
-      "actual": "表组=7 计划项=7",
+      "actual": "表组=6 计划项=6",
       "pass": true,
       "note": ""
     },
@@ -152,7 +152,7 @@
       "step": "G2",
       "name": "购物：列表可见 GET /api/items",
       "expect": "200 且含新增记录",
-      "actual": "200 命中=1 名称=E2E测试商品-1798600789",
+      "actual": "200 命中=1 名称=E2E测试商品-1798633351",
       "pass": true,
       "note": ""
     },
@@ -216,7 +216,7 @@
       "step": "H5",
       "name": "水电：新建家庭 POST /api/families",
       "expect": "200 家庭创建成功",
-      "actual": "200 family=E2E家庭-789",
+      "actual": "200 family=E2E家庭-33352",
       "pass": true,
       "note": ""
     },
@@ -224,14 +224,14 @@
       "step": "H6",
       "name": "家庭切换：家庭列表",
       "expect": "200 且家庭数 +1",
-      "actual": "200 families=['浦发虹湾', 'E2E家庭-789']",
+      "actual": "200 families=['浦发虹湾', 'E2E家庭-33352']",
       "pass": true,
       "note": ""
     },
     {
       "step": "H7",
       "name": "家庭切换：/data.js 同时下发两家庭与各自账单",
-      "expect": "200 且含 E2E家庭-789",
+      "expect": "200 且含 E2E家庭-33352",
       "actual": "200 含新家庭=True",
       "pass": true,
       "note": ""

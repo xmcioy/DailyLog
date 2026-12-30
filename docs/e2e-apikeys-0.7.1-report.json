@@ -1,0 +1,208 @@
+{
+  "generated_at": "2026-12-30 20:22:36",
+  "host": "127.0.0.1:18088",
+  "total": 25,
+  "passed": 25,
+  "results": [
+    {
+      "step": "P1",
+      "name": "测试副本造一把 0.6.x 本地旧 Key",
+      "expect": "mcp_apikeys 出现 xmcioy(unified id=4) 的活跃 Key",
+      "actual": "key=已就绪",
+      "pass": true,
+      "note": "模拟升级前水电费自己签发、现役 MCP 正在用的那一把"
+    },
+    {
+      "step": "P0",
+      "name": "测试副本口令就绪",
+      "expect": "3 段 PBKDF2（主站格式）",
+      "actual": "哈希段数=3",
+      "pass": true,
+      "note": "只改 SQLite 副本"
+    },
+    {
+      "step": "A1",
+      "name": "未登录 GET /utility/api/apikeys",
+      "expect": "401",
+      "actual": "401 未登录：请先登录，或携带 Authorization: Bearer <API ",
+      "pass": true,
+      "note": "未登录不能看到任何 Key"
+    },
+    {
+      "step": "A2",
+      "name": "未登录 POST /utility/api/apikeys",
+      "expect": "401",
+      "actual": "401",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "step": "A3",
+      "name": "统一账号登录主站",
+      "expect": "200 + shopping_token",
+      "actual": "200 cookie=有",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "step": "B1",
+      "name": "主站 POST /api/apikeys 新建 key",
+      "expect": "200 且返回明文 api_key",
+      "actual": "200 key=有",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "step": "B2",
+      "name": "主站新建的 key 走主站 /api/mcp",
+      "expect": "200",
+      "actual": "200 {'jsonrpc': '2.0', 'id': 1, 'result': {'protocolVersion': '2",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "step": "B3",
+      "name": "同一把 key 走水电费 /utility/api/mcp",
+      "expect": "200（凭据已全站统一）",
+      "actual": "200 {'jsonrpc': '2.0', 'id': 1, 'result': {'protocolVersion': '2",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "step": "C1",
+      "name": "导入脚本 --dry-run",
+      "expect": "rc=0 且列出待导入、未写库",
+      "actual": "rc=0 待导入行=3",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "step": "C2",
+      "name": "导入脚本真跑",
+      "expect": "rc=0 且备份生成、逐条导入成功",
+      "actual": "rc=0 ['[结论] 导入完成：新建 2 把、主站已存在 0 把、失败 0 把']",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "step": "C3",
+      "name": "导入脚本自动备份",
+      "expect": "backups/ 下出现 import_local_apikeys_*.json",
+      "actual": "1 个",
+      "pass": true,
+      "note": "只含 sha256 摘要与前缀，无明文"
+    },
+    {
+      "step": "C4",
+      "name": "备份不含明文 Key",
+      "expect": "备份文件中查不到任何旧 Key 明文",
+      "actual": "命中明文=False",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "step": "C5",
+      "name": "导入脚本重复执行（幂等）",
+      "expect": "rc=0 且无需导入",
+      "actual": "rc=0 ['[结论] 无需导入：本地历史 Key 均已收编（台账已登记）']",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "step": "C6",
+      "name": "旧 utility 本地 key（导入后）走水电费 MCP",
+      "expect": "200（客户端不断线）",
+      "actual": "200 {'jsonrpc': '2.0', 'id': 1, 'result': {'protocolVersion': '2",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "step": "C7",
+      "name": "同一把旧 key 走主站 /api/mcp",
+      "expect": "200（已进入主站凭据表）",
+      "actual": "200",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "step": "D1",
+      "name": "两个 Tab 读到同一份 Key 列表",
+      "expect": "id 集合完全一致",
+      "actual": "主站 5 把 / 水电费 5 把",
+      "pass": true,
+      "note": "水电费端点代理到主站，不再读本地表"
+    },
+    {
+      "step": "F1",
+      "name": "水电费 Tab 用表单新建 key（代理转 JSON）",
+      "expect": "200 且返回明文",
+      "actual": "200 key=有",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "step": "F2",
+      "name": "代理新建的 key 主站立即可见",
+      "expect": "主站列表包含该备注名",
+      "actual": "命中",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "step": "E1",
+      "name": "购物 Tab 吊销 K1",
+      "expect": "200",
+      "actual": "200 {'ok': True, 'message': '已删除'}",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "step": "E2",
+      "name": "吊销后 K1 走主站 /api/mcp",
+      "expect": "401",
+      "actual": "401",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "step": "E3",
+      "name": "吊销后 K1 立刻走水电费 MCP",
+      "expect": "401（主站回调已清水电费缓存，不等 60s）",
+      "actual": "401",
+      "pass": true,
+      "note": "若这里 200，说明 purge 回调失效，吊销会出现最长 60s 的窗口"
+    },
+    {
+      "step": "E4",
+      "name": "水电费 Tab 吊销 K2（表单）",
+      "expect": "200 且响应来自主站",
+      "actual": "200 {'ok': True, 'message': '已删除'}",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "step": "E5",
+      "name": "吊销后 K2 走主站 /api/mcp",
+      "expect": "401",
+      "actual": "401",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "step": "E6",
+      "name": "吊销后 K2 走水电费 MCP",
+      "expect": "401",
+      "actual": "401",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "step": "G1",
+      "name": "空 Bearer 走水电费 MCP",
+      "expect": "401",
+      "actual": "401",
+      "pass": true,
+      "note": ""
+    }
+  ]
+}

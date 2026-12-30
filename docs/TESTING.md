@@ -80,6 +80,24 @@ python3 <test>/e2e_run.py
 
 0.7.0 的实测结果留证：`docs/e2e-0.7.0-report.json`（34 项，全部通过）。
 
+### 2.5.1 统一 MCP / CLI 凭据（0.7.1 起）
+
+改了 `mcp_apikeys`、`Bearer` 通道、`/api/apikeys*` 端点时，另跑：
+
+```bash
+python3 <test>/proxy.py &                    # 同上，模拟单入口
+python3 docs/e2e/e2e_apikeys.py
+```
+
+覆盖：未登录 `/utility/api/apikeys` 401、主站签发的新 Key 两站都能过 MCP 鉴权、
+导入脚本 `--dry-run` / 真跑 / 幂等（含"备份里没有明文"）、旧本地 Key 导入后仍可用、
+两个 Tab 的 Key 列表一致、任一 Tab 吊销后两边同时 401、水电费 Tab 用表单新建 Key。
+
+脚本会**复位测试副本**（清本地台账与旧 Key、删掉上一轮导入进主站副本的两条记录）
+以便反复执行；只动 SQLite 副本，不碰生产。
+
+0.7.1 实测：`docs/e2e-apikeys-0.7.1-report.json`（25 项，全部通过）。
+
 ## 3. 手动复核（可选）
 
 ```bash

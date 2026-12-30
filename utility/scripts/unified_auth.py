@@ -32,6 +32,7 @@ UtilityLog 不再持有登录凭据，也不再提供注册/登录页面。
 负向结果缓存 10s。日志里不会出现 token 明文。
 """
 
+import hashlib
 import json
 import os
 import sys
@@ -70,22 +71,32 @@ def _auth_config():
 
 
 def shopping_base():
-    """ShoppingLog API 根地址（便于本地临时端口验证时覆盖）。"""
+    """ShoppingLog API 根地址（便于本地临时端口验证时覆盖）。
+
+    配置文件有两种历史写法：嵌套 ``shoplog.base``（unified_auth 原生）与顶层
+    ``auth_base``（deploy.sh 早期 write_auth_config 写的）。两种都认，避免部署
+    脚本与运行时读法不一致导致「配了却读不到」。
+    """
     v = (os.environ.get("UL_SHOPLOG_AUTH_BASE") or "").strip()
     if v:
         return v.rstrip("/")
-    cfg = _auth_config().get("shoplog") or {}
-    v = str(cfg.get("base") or "").strip()
+    raw = _auth_config()
+    cfg = raw.get("shoplog") or {}
+    v = str(cfg.get("base") or raw.get("auth_base") or "").strip()
     return (v or DEFAULT_SHOPPING_BASE).rstrip("/")
 
 
 def internal_token():
-    """回环互通共享密钥（两边配置文件都填同一个值；未配置则禁用该通道）。"""
+    """回环互通共享密钥（两边配置文件都填同一个值；未配置则禁用该通道）。
+
+    同样兼容嵌套 ``shoplog.internal_token`` 与顶层 ``internal_token``。
+    """
     v = (os.environ.get("UL_INTERNAL_AUTH_TOKEN") or "").strip()
     if v:
         return v
-    cfg = _auth_config().get("shoplog") or {}
-    return str(cfg.get("internal_token") or "").strip()
+    raw = _auth_config()
+    cfg = raw.get("shoplog") or {}
+    return str(cfg.get("internal_token") or raw.get("internal_token") or "").strip()
 
 
 def unified_login_url(next_path="/utility/"):
@@ -134,6 +145,42 @@ def _request_json(url, method="GET", headers=None, payload=None, timeout=TIMEOUT
     except Exception as e:  # 连接被拒 / 超时
         _warn_once("conn:" + url, f"调用 ShoppingLog 认证接口失败({url}): {e}")
         return 0, None
+
+
+def proxy_json(method, path, headers=None, body=b"", timeout=TIMEOUT):
+    """把请求转发到主站同名路径，返回 (status, raw_body, content_type)。
+
+    用于 API Key 管理这类「主站才是真相、本站只做门面」的端点：不解析、不改写
+    响应体，状态码与 body 原样交给前端。网络失败返回 (0, b"", "")，由调用方决定
+    是 502 还是别的状态 —— 绝不能伪装成 401，那会让用户以为 Key 失效。
+    """
+    import http.client
+    import urllib.parse as _up
+
+    u = _up.urlparse(shopping_base())
+    if u.scheme not in ("http", "https"):
+        return 0, b"", ""
+    port = u.port or (443 if u.scheme == "https" else 80)
+    conn_cls = (http.client.HTTPSConnection if u.scheme == "https"
+                else http.client.HTTPConnection)
+    prefix = u.path.rstrip("/")
+    target = prefix + path
+    conn = None
+    try:
+        conn = conn_cls(u.hostname or "127.0.0.1", port, timeout=timeout)
+        conn.request(method, target, body=body or None, headers=dict(headers or {}))
+        resp = conn.getresponse()
+        raw = resp.read()
+        return resp.status, raw, resp.getheader("Content-Type") or ""
+    except Exception as e:
+        _warn_once("proxy:" + target, f"转发到主站失败({target}): {e}")
+        return 0, b"", ""
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
 
 
 def _norm_user(obj):
@@ -241,6 +288,56 @@ def verify_password(username, password):
     if user:
         remember(user)
     return user
+
+
+def verify_apikey(api_key):
+    """校验长期 API Key（scope=api / MCP Key），返回统一用户 dict 或 None。
+
+    0.7.1 起全站只有一套 MCP / CLI 长期凭据：主站 ``mcp_apikeys`` 是唯一真相，
+    本进程的 ``mcp_apikeys`` / ``api_tokens(scope='api')`` 不再参与鉴权，只留档。
+    正向缓存 60s、负向 10s，避免每个 MCP 请求都回环一次。
+
+    缓存键用 key 的 sha256 摘要而非明文：内存里不留凭据本身，抓内存快照也无法
+    直接拿到可用的 Key。
+    """
+    if not api_key:
+        return None
+    sec = internal_token()
+    if not sec:
+        _warn_once(
+            "no-internal-token-apikey",
+            "未配置 shoplog.internal_token / UL_INTERNAL_AUTH_TOKEN，"
+            "Bearer(API Key) 通道已禁用（主站签发的 Key 无法校验）",
+        )
+        return None
+    key = "ak:" + hashlib.sha256(api_key.encode("utf-8")).hexdigest()
+    hit, val = _cache_get(key)
+    if hit:
+        return val
+    status, obj = _request_json(
+        shopping_base() + "/api/auth/verify-apikey",
+        method="POST",
+        headers={"X-Internal-Token": sec},
+        payload={"api_key": api_key},
+    )
+    if status == 200 and isinstance(obj, dict):
+        user = _norm_user(obj.get("user"))
+        if user:
+            remember(user)
+            _cache_put(key, user, POSITIVE_TTL)
+            return user
+        _cache_put(key, None, NEGATIVE_TTL)
+        return None
+    if status == 0:
+        # 主站不可达：不缓存，让下一次请求立即重试（否则一次抖动会封 10 秒）
+        return None
+    if status == 403:
+        _warn_once(
+            "internal-token-mismatch",
+            "主站拒绝内部通道（403）：internal_token 两边不一致，API Key 校验全部失败",
+        )
+    _cache_put(key, None, NEGATIVE_TTL)
+    return None
 
 
 def change_password(username, old_password, new_password):

@@ -363,12 +363,35 @@ write_auth_config() {
     warn "需在主站 config.local.json 里补上同名的 internal_auth_token，否则统一登录校验会返回 403"
   fi
 
-  cat > "$cfg" <<EOF
-{
-  "auth_base": "$base",
-  "internal_token": "$token"
-}
-EOF
+  # 增量合并而不是整文件覆盖：auth_config.json 里还可能有 user/pass（历史字段）
+  # 或人工补的键，覆盖写会让它们在下次 upgrade 时无声消失。
+  # 同时写嵌套 shoplog.{base,internal_token}（unified_auth 原生读法）与顶层
+  # auth_base/internal_token（旧读法/人工排查便利），两种读法都能取到。
+  "$PY" - "$cfg" "$base" "$token" <<'PYEOF'
+import json, os, sys
+path, base, token = sys.argv[1], sys.argv[2], sys.argv[3]
+try:
+    with open(path, encoding="utf-8") as f:
+        data = json.load(f)
+    if not isinstance(data, dict):
+        data = {}
+except Exception:
+    data = {}
+shop = data.get("shoplog")
+if not isinstance(shop, dict):
+    shop = {}
+shop["base"] = base
+shop["internal_token"] = token
+data["shoplog"] = shop
+data["auth_base"] = base
+data["internal_token"] = token
+tmp = path + ".tmp"
+with open(tmp, "w", encoding="utf-8") as f:
+    json.dump(data, f, ensure_ascii=False, indent=2)
+    f.write("\n")
+os.chmod(tmp, 0o600)
+os.replace(tmp, path)
+PYEOF
   chmod 600 "$cfg"
   log "已写入统一认证配置 $cfg（auth_base=$base，密钥不进日志/仓库）"
 }

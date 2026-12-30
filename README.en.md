@@ -46,6 +46,12 @@ See [docs/nginx.single-entry.conf.example](docs/nginx.single-entry.conf.example)
   are realigned by the migration script below.
 - Both password formats verify: main-site 3-part `pbkdf2_sha256$salt$hash` and legacy UtilityLog 4-part
   `pbkdf2_sha256$iters$salt$hash`.
+- **Long-lived credentials (MCP / CLI API keys) are also single-source**: since 0.7.1
+  `shoppinglog.mcp_apikeys` is the only truth. The UtilityLog backend sends every `Bearer` token to
+  `/api/auth/verify-apikey` on the main site; its local `mcp_apikeys` / `api_tokens` are kept for the
+  record only and no longer authenticate anything. Both `/api/apikeys*` endpoints are the same API
+  (UtilityLog proxies to the main site), so creating or revoking a key in either tab takes effect on
+  both immediately.
 
 ## Migrating existing data (old UtilityLog ids → unified ids)
 

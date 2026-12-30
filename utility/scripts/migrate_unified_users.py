@@ -66,6 +66,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import db_backend  # noqa: E402
+import unified_auth  # noqa: E402
 from unified_auth import internal_token, shopping_base  # noqa: E402
 
 # 台账表：记录每个 username 的搬迁结果，保证重复执行幂等
@@ -381,16 +382,21 @@ def verify_integrity(conn, tables):
     orphan, reserved = [], []
     for t in tables:
         try:
-            for uid, n in conn.execute(
-                    f"SELECT user_id, COUNT(*) FROM {t} WHERE user_id < 0 "
+            for row in conn.execute(
+                    f"SELECT user_id, COUNT(*) AS n FROM {t} WHERE user_id < 0 "
                     f"GROUP BY user_id").fetchall():
-                reserved.append((t, int(uid), int(n)))
-            for uid, n in conn.execute(
-                    f"SELECT user_id, COUNT(*) FROM {t} WHERE user_id >= 0 "
+                reserved.append((t, int(_val(row, 0, "user_id")),
+                                 int(_val(row, 1, "n") or 0)))
+            for row in conn.execute(
+                    f"SELECT user_id, COUNT(*) AS n FROM {t} WHERE user_id >= 0 "
                     f"AND user_id NOT IN (SELECT id FROM users) "
                     f"GROUP BY user_id").fetchall():
-                orphan.append((t, int(uid), int(n)))
-        except Exception:
+                orphan.append((t, int(_val(row, 0, "user_id")),
+                               int(_val(row, 1, "n") or 0)))
+        except Exception as exc:
+            # 表缺失（如 SQLite 侧无 mcp_apikeys）可跳过，但必须留痕：
+            # 静默 continue 会让自检假通过，MySQL DictCursor 的位置解包 bug 就是这样被掩盖的。
+            err(f"[warn] 自检跳过 {t}: {type(exc).__name__}: {exc}")
             continue
     return orphan, reserved
 
@@ -432,11 +438,12 @@ def apply_moves(conn, moves, store):
         # 提交前自检：中转区必须清空（保留区的负 id 除外）
         leftover = []
         for t in tables:
-            for uid, n in conn.execute(
-                    f"SELECT user_id, COUNT(*) FROM {t} WHERE user_id < 0 "
+            for row in conn.execute(
+                    f"SELECT user_id, COUNT(*) AS n FROM {t} WHERE user_id < 0 "
                     f"GROUP BY user_id").fetchall():
-                if int(uid) in transit_negative:
-                    leftover.append((t, int(uid), int(n)))
+                uid = int(_val(row, 0, "user_id"))
+                if uid in transit_negative:
+                    leftover.append((t, uid, int(_val(row, 1, "n") or 0)))
         if leftover:
             detail = ", ".join(f"{t}:user_id={u}({n}行)" for t, u, n in leftover[:6])
             raise RuntimeError(f"中转区未清空（{detail}）")
@@ -490,7 +497,13 @@ def record_ledger(conn, remaps, displaced):
 
 
 def sync_unified_users(conn, shopping_users, names):
-    """把本次涉及的统一用户写进 unified_users 镜像表（幂等 upsert）。"""
+    """把本次涉及的统一用户写进 unified_users 镜像表（幂等 upsert）。
+
+    镜像表平时由 auth_server 启动时建（unified_auth.ensure_mapping_table），
+    但迁移常在新代码上线前跑在老进程环境里，此时表还不存在 —— 所以这里显式
+    ensure 一次，否则迁移会在最后一步抛 1146 而报「失败」（数据其实已提交）。
+    """
+    unified_auth.ensure_mapping_table(conn)
     by_name = {str(u.get("username")): u for u in shopping_users}
     n = 0
     for name in names:
@@ -624,6 +637,15 @@ def main(argv=None):
         return EXIT_ERR
 
     if not moves:
+        # 数据已对齐也要保证镜像表与主站一致：重复执行（或迁移后新代码才上线）时，
+        # unified_users 可能还没建/还没回填，这里顺手对齐，保持脚本整体幂等。
+        if not args.dry_run:
+            names = [str(u.get("username")) for u in shopping_users if u.get("username")]
+            try:
+                synced = sync_unified_users(conn, shopping_users, names)
+                out(f"\n[镜像] unified_users 已对齐 {synced} 个统一用户")
+            except Exception as e:
+                err(f"[warn] unified_users 镜像同步失败（不影响历史数据）：{e}")
         out("\n[结论] 无需迁移：历史数据 user_id 已与统一用户体系对齐")
         return EXIT_OK
 

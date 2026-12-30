@@ -5,6 +5,129 @@
 
 ---
 
+## 0.7.1（2026-12-30）
+
+**全站一套 MCP / CLI 长期凭据：主站签发与吊销，水电费侧全部复用**
+
+0.7.0 统一了用户与登录态，但 `mcp_apikeys` 还是两边各一份、设置页各管各的 ——
+同一台机器上的 MCP 客户端要在两个 Tab 里配两把 Key，吊销还得记得两边都删。
+0.7.1 把长期凭据收敛成一份：**`shoppinglog.mcp_apikeys` 是唯一真相**。
+
+### 主站新增内部端点（回环 + 共享密钥，只校验不签发）
+
+- `POST /api/auth/verify-apikey`：入参 `{"api_key": ...}`，命中
+  `mcp_apikeys(is_active=1)` 或 `users.apikey` 时返回该用户 `id/username/display_name`
+  并更新 `last_used`。**入参走 body 不走 query**：Key 出现在 URL 会被访问日志与
+  Referer 带走。未命中一律返回同一句 `401 {"error":"invalid api key"}`，
+  不区分「不存在 / 已停用 / 用户被停用」，避免内部通道变成 Key 存在性探测器。
+- `POST /api/auth/import-apikey`：历史 Key 收编专用（`username` + `api_key` + `name`），
+  按 `api_key` 幂等 —— 已存在返回 `existed=true` 不动原记录。
+- 两者都复用 `_internal_guard()`：只接受 `127.0.0.1/::1`、`X-Internal-Token`
+  常量时间比较、通道未配置时整体关闭。
+
+### 水电费侧只认主站
+
+- `utility/scripts/unified_auth.py` 新增 `verify_apikey(api_key)`：调主站上述端点，
+  **正向缓存 60s、负向 10s**，主站不可达时不缓存（避免一次抖动封 10 秒）。
+  缓存键用 Key 的 `sha256` 摘要而非明文 —— 内存里不留可用凭据。
+  未配置 `shoplog.internal_token` 时给出明确告警并禁用该通道。
+- `utility/auth_server.py` 的 Bearer 通道改为 **只** 走 `verify_apikey`；
+  本地 `mcp_apikeys` 与 `api_tokens(scope='api')` 不再作为鉴权源（`token_user()`
+  里的 `mcp_apikeys` 回退分支已删除，否则吊销过的 Key 还能从水电费侧进来）。
+  Cookie（`shopping_token`）与 Basic 通道保持 0.7.0 行为不变。
+
+### API Key 管理端点改为薄代理
+
+- `GET /api/apikeys`、`POST /api/apikeys`、`POST /api/apikeys/delete` 把请求
+  （Cookie / Authorization / body）转发到主站同名接口，状态码与 body 原样返回，
+  不再读写本地表。前端路径不变，旧 8089 入口与将来单入口行为一致。
+- 唯一不"原样"的地方：body 是 `application/x-www-form-urlencoded` 时先转 JSON
+  再转发（主站同名接口只吃 JSON，水电费前端历史上用表单发）。前端因此零改动。
+- 主站不可达返回 `502`，不伪装成 401 —— 否则用户会以为 Key 失效而去重新配。
+
+### 吊销即时生效（不留 60s 窗口）
+
+- 水电费侧 `POST /api/internal/purge-apikey-cache`（回环 + 共享密钥）清空凭据缓存。
+- 主站 `POST /api/apikeys/delete` 成功后 **best-effort** 调它（地址
+  `SHOPLOG_UTILITY_AUTH_BASE`，默认 `http://127.0.0.1:8099`，超时 1s）。
+  失败只影响时效（最多晚 60 秒），不影响吊销结果。
+- 经水电费代理删除时，本进程删除成功即清缓存。
+- 于是「任一处新增或吊销即时对两边生效」在正常路径上成立，不再是宣传语。
+
+### MCP 端点路径别名
+
+- 水电费除原有 `/mcp`（对外 `/utility/mcp`）外，也接受 `/api/mcp`，
+  与主站路径一致，客户端两站可共用同一套 URL 规则。
+
+### 历史凭据收编：`utility/scripts/import_local_apikeys.py`
+
+```bash
+python3 utility/scripts/import_local_apikeys.py --dry-run   # 只列计划，不写库、不备份
+python3 utility/scripts/import_local_apikeys.py             # 先备份再导入
+```
+
+- 读本地 `mcp_apikeys(is_active=1)` 与 `api_tokens(scope='api'` 且未过期`)`，
+  按 **username** 映射到主站用户 —— username 取自 `unified_users` 镜像表，
+  历史 `users` 表只作回退。这一步不能省：0.7.0 迁移后同一个 `user_id=4`
+  在镜像表里是 `xmcioy`、在历史表里却是 `deplogin`，照历史表解析会把 Key
+  导到错的人身上（或 404）。
+- 写入由主站代做（`ul_app` 没有 `shoppinglog` 库权限，不为导数据开跨库权）。
+- **先备份**到运行目录 `backups/import_local_apikeys_<时间戳>.json`：只含
+  Key 的 `sha256` 摘要与前缀、主站返回的 `id`（便于回滚），**明文不入备份**，
+  文件权限 600。
+- **幂等**：本地台账 `imported_apikeys`（存摘要）+ 主站按 `api_key` 去重，
+  重复执行输出「无需导入」。
+- 导入后本地两表只留档、不参与鉴权；吊销统一到任一 Tab 的设置页。
+
+### 前端文案
+
+- 主站设置页与 `utility/site/settings.html` 的 MCP API Key 区块都写明：
+  「这套 Key 全站通用：购物记录与水电费的 MCP / CLI 共用同一把，任一处新增或吊销
+  即时对两边生效。」
+
+### 验证
+
+**自动化端到端（临时端口 + 独立测试库，生产库只读复制，未写生产）**
+`docs/e2e/e2e_apikeys.py`，25 项全部通过，报告 `docs/e2e-apikeys-0.7.1-report.json`（2026-12-30 20:22 复跑确认可重复）。
+
+- 未登录 `GET/POST /utility/api/apikeys` → `401`。
+- 主站 `POST /api/apikeys` 签发 K1 → 主站 `/api/mcp` `200`、水电费 `/utility/api/mcp` `200`
+  （同一把 Key 两站通用）。
+- 导入脚本：`--dry-run` rc=0 列出待导入且未写库；真跑 rc=0 新建 2 把、生成备份；
+  备份文件中查不到任何旧 Key 明文；重复执行 rc=0「无需导入」。
+- 测试副本里模拟的 0.6.x 本地旧 Key（`user_id=4`，靠 `unified_users` 解析成 xmcioy）
+  导入后走水电费 MCP `200`、走主站 `/api/mcp` `200` —— 现役客户端不断线。
+- 两个 Tab 的 Key 列表 id 集合完全一致（水电费端点读的是主站数据）。
+- 水电费 Tab 用表单新建 Key → `200`，主站列表立即可见（表单→JSON 转换生效）。
+- 吊销：购物 Tab 删除 K1 后两站同时 `401`（含水电费侧，验证 purge 回调）；
+  水电费 Tab 删除 K2 后两站同时 `401`。
+
+**0.7.0 回归无破坏**：在同一测试副本上把业务表 `user_id` 回退成迁移前状态后重跑
+`docs/e2e/e2e_run.py`，34 项全部通过（`docs/e2e-0.7.0-report.json`）。
+注：生产库已在 0.7.0 阶段完成迁移，直接从生产复制的副本是「迁移后」状态，
+该脚本的迁移用例需要先把副本回退成迁移前状态才有意义。
+
+**生产执行（2026-12-30 20:19，本机）**
+
+- `import_local_apikeys.py --dry-run` → rc=0，待导入 2 把，均为 `xmcioy`
+  （`mcp_apikeys id=1` 前缀 `013c5c25…5ba1`、`api_tokens id=178` 前缀 `A9qr0_0e…boO8`）。
+- 真跑 → rc=0：备份 `backups/import_local_apikeys_20261230-201940.json`，
+  新建 2 把写入主站（id=9、id=10），失败 0。
+- 重启 `shoppinglog`（加载 0.7.1，`/api/version` → `0.7.1`）与 `utilitylog`。
+- 主站库只读复核：`shoppinglog.mcp_apikeys` 中 id=9 `marvis-mcp`、
+  id=10 `legacy-api-token`，均 `user_id=4 is_active=1`（主站设置页读的就是这张表）。
+- 现有 utility Key 与旧 `scope='api'` Token：`8099 /api/mcp` → `200`、
+  `8787 /api/mcp` → `200`（客户端无需改配置）。
+- 主站侧新建临时 Key（id=12）：`8787` → `200`、`8099` → `200`；
+  删除并触发 purge 后两边同时 `401`；临时 Key 已清理（残留 0 行）。
+
+### 已知取舍
+
+- 若直接用 SQL 从主站库删 Key（绕过 `/api/apikeys/delete` 接口），水电费侧的
+  purge 回调不会触发，会出现最长 60 秒的窗口。用接口删没有这个问题。
+- 水电费库的 `mcp_apikeys` / `api_tokens` 保留原数据不删（留档与回滚），
+  它们不再影响鉴权 —— 看到它们还有活跃记录属于预期。
+
 ## 0.7.0（2026-12-30）
 
 **一个站点两个 Tab：购物记录 + 水电费；monorepo 合并、统一用户体系、单域名单入口**

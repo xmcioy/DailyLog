@@ -268,11 +268,14 @@ def reset_api_token(user_id):
     return issue_api_token(user_id)
 
 
-# ---------------- MCP 长期 API Key（mcp_apikeys 表，UUID4）----------------
+# ---------------- MCP 长期 API Key（本地 mcp_apikeys 表，UUID4）----------------
 #
-# 与 api_tokens 解耦的独立表：一个用户可以持有多把 key，页面可增删。
-# 统一格式 UUID4（xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx），落库持久，
-# 服务重启 / 数据迁移都不会丢；Bearer 鉴权优先查本表，再兼容 api_tokens。
+# ⚠️ 0.7.1 起本表**不再参与鉴权**：全站长期凭据的唯一真相是主站的
+# shoppinglog.mcp_apikeys（Bearer 走 unified_auth.verify_apikey，
+# /api/apikeys* 端点代理到主站）。这里保留读写函数只做两件事：
+#   ① 老数据留档，便于人工核对与回滚；② import_local_apikeys.py 读源数据。
+# 所以看到本文件里还有这些函数，不等于水电费还能自己发 key —— 别再给它接回
+# 鉴权路径，否则「一处吊销、两边失效」的保证就破了。
 
 def _mask_key(k):
     k = k or ""
@@ -387,19 +390,9 @@ def token_user(token, scopes=None):
             conn.execute("UPDATE api_tokens SET last_used=? WHERE token=?", (_now_str(), token))
             conn.commit()
             return int(user["id"]), user["username"]
-        # 回退：mcp_apikeys 表（UUID4 格式的长期 MCP apikey，独立于 api_tokens，
-        # 服务重启 / 换库后仍持久；仅 Bearer 的 api 通道放行，网页 session 不放行）
-        if scopes is None or "api" in scopes:
-            mrow = conn.execute(
-                "SELECT user_id FROM mcp_apikeys WHERE api_key=? AND is_active=1",
-                (token,)).fetchone()
-            if mrow is not None:
-                user = unified_auth.unified_user_by_id(mrow["user_id"])
-                if user and int(user.get("is_active") or 0):
-                    conn.execute("UPDATE mcp_apikeys SET last_used=? WHERE api_key=?",
-                                 (_now_str(), token))
-                    conn.commit()
-                    return int(user["id"]), user["username"]
+        # 0.7.1：不再回退查本地 mcp_apikeys —— 长期 Key 的唯一真相是主站
+        # （见 auth_from_bearer -> unified_auth.verify_apikey）。本地表只留档，
+        # 若这里仍接受，吊销后的 Key 还能从水电费侧进来，统一凭据就名存实亡了。
         return None
     finally:
         conn.close()
@@ -410,10 +403,11 @@ def token_user(token, scopes=None):
 
 # 网页会话 token 的 scope；API Key 走 Bearer，见 API_SCOPE
 SESSION_SCOPES = ("session",)
-# Bearer 通道：只认长期 API Key（scope='api'，不过期）。
-# 0.5.6 起不再接受 scope='session'：会话 token 会随登录轮换/过期，
-# 一旦被当成 API Key 填进 MCP 配置，就会表现为「时好时坏 401」，
-# 且让「登录 token」与「API Key」两个值混淆。两个值必须严格分离。
+# Bearer 通道：0.7.1 起**只认主站签发的长期 Key**（unified_auth.verify_apikey），
+# 本地的 api_tokens / mcp_apikeys 都不再参与 Bearer 鉴权。
+# 0.5.6 起就不接受 scope='session'：会话 token 会随登录轮换/过期，一旦被当成
+# API Key 填进 MCP 配置，就表现为「时好时坏 401」。两个值必须严格分离。
+# 常量保留只为文档化历史语义，新代码不要再传它去查库。
 BEARER_SCOPES = ("api",)
 
 # 401 文案：点名 API Key，并明确「不要重试，让用户提供新的」，
@@ -455,9 +449,21 @@ def auth_from_cookie(headers):
 
 
 def auth_from_bearer(headers):
+    """Bearer 通道：**只认主站签发的长期 Key**（0.7.1 全站一套凭据）。
+
+    本地 ``mcp_apikeys`` / ``api_tokens(scope='api')`` 自 0.7.1 起不再作为鉴权源
+    （导入脚本已把它们收编进主站，本地只留档）。好处是「一处吊销、两边同时失效」
+    天然成立，不需要两边各维护一份吊销状态。
+    """
     auth = headers.get("Authorization", "")
-    if auth.startswith("Bearer "):
-        return token_user(auth.split(" ", 1)[1].strip(), BEARER_SCOPES)
+    if not auth.startswith("Bearer "):
+        return None
+    token = auth.split(" ", 1)[1].strip()
+    if not token:
+        return None
+    user = unified_auth.verify_apikey(token)
+    if user and int(user.get("is_active") or 0):
+        return int(user["id"]), user["username"]
     return None
 
 
@@ -477,6 +483,19 @@ def auth_from_basic(headers):
     if not user or not int(user.get("is_active") or 0):
         return None
     return int(user["id"]), user["username"]
+
+
+def _internal_ok(handler):
+    """内部通道校验：回环来源 + X-Internal-Token 常量时间比较（与主站同一套）。"""
+    import hmac
+    remote = (handler.client_address[0] if handler.client_address else "") or ""
+    if remote not in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
+        return False
+    expect = unified_auth.internal_token()
+    if not expect:
+        return False
+    got = handler.headers.get("X-Internal-Token") or ""
+    return hmac.compare_digest(got, expect)
 
 
 def current_user(headers):
@@ -716,12 +735,37 @@ class Handler(BaseHTTPRequestHandler):
             self._handle_bill_check(user[1])
             return
 
+        # 内部：清空凭据校验缓存（0.7.1）。主站吊销 Key 后 best-effort 调这里，
+        # 让「购物 Tab 里删掉」也立刻在本站生效，而不是等 60s 正向缓存过期。
+        # 只接受回环来源 + 共享密钥，且只做清缓存这一件无副作用的事。
+        if path == "/api/internal/purge-apikey-cache":
+            if not _internal_ok(self):
+                self._json_err("forbidden", 403)
+                return
+            unified_auth.cache_clear()
+            self._json({"ok": True, "purged": True})
+            return
+
+        # MCP API Key 管理（0.7.1）：薄代理到主站同名接口，本站不再读写本地表。
+        # 必须在 _read_form / _handle_api_post 之前，body 还没被消费才能原样转发。
+        if path in ("/api/apikeys", "/api/apikeys/delete"):
+            user = current_user(self.headers)
+            if not user:
+                self._json_err(unauth_error(self.headers), 401)
+                return
+            self._proxy_to_shopping("POST", path, purge_on_write=(path == "/api/apikeys/delete"))
+            return
+
         # MCP Streamable HTTP 端点（与前端共用 8089 端口，鉴权同 API）
-        if path == "/mcp":
+        # 0.7.1：同时接受 /mcp（本站历史对外路径 /utility/mcp）与 /api/mcp
+        # （与主站路径一致，客户端两站可共用同一套 URL 规则）。
+        if path in ("/mcp", "/api/mcp"):
             self._handle_mcp()
             return
 
         # 用户管理 / 共享管理 API（需登录）
+        # /api/mcp 已在上面按 MCP 端点处理（0.7.1 别名），不会掉进这里的
+        # 「未知接口」兜底 —— 若将来调整顺序，务必保持 MCP 分支在前。
         if path.startswith("/api/"):
             user = current_user(self.headers)
             if not user:
@@ -763,6 +807,61 @@ class Handler(BaseHTTPRequestHandler):
 
     def _json_err(self, msg, status=400):
         self._json({"ok": False, "error": msg}, status)
+
+    # ---------------- API Key 管理端点：薄代理到主站（0.7.1）----------------
+    # 全站一套凭据后，`/api/apikeys*` 的真相在主站。这里只做转发，不落本地表，
+    # 好处是「前端路径不动」「旧 8089 入口与单入口行为一致」「只有一处签发/吊销」。
+    #
+    # 唯一不走"原样"的地方：body 若是 form-urlencoded，先转成 JSON 再发 ——
+    # 主站的同名接口只吃 JSON（前端历史上用表单发）。前端因此无需改动。
+
+    def _proxy_to_shopping(self, method, path, purge_on_write=False):
+        ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        body = b""
+        if method == "POST":
+            raw_len = self.headers.get("Content-Length")
+            try:
+                length = int(raw_len) if raw_len else 0
+            except (TypeError, ValueError):
+                self.close_connection = True
+                self.send_error(400, "invalid Content-Length")
+                return
+            if length < 0 or length > 65536:
+                self.close_connection = True
+                self.send_error(413, "Content-Length out of range")
+                return
+            body = self.rfile.read(length) if length else b""
+            if body and ctype == "application/x-www-form-urlencoded":
+                try:
+                    form = urllib.parse.parse_qs(body.decode("utf-8", "replace"))
+                    body = json.dumps({k: (v[0] if v else "") for k, v in form.items()},
+                                      ensure_ascii=False).encode("utf-8")
+                except Exception:
+                    pass
+
+        fwd = {}
+        for h in ("Cookie", "Authorization", "X-Internal-Token"):
+            v = self.headers.get(h)
+            if v:
+                fwd[h] = v
+        fwd["Accept"] = "application/json"
+        if body:
+            fwd["Content-Type"] = "application/json"
+
+        status, rbody, rctype = unified_auth.proxy_json(method, path, fwd, body)
+        if status == 0:
+            # 主站不可达：明确 502，不要把「管理面暂时不可用」伪装成 401
+            return self._json_err("主站暂时不可达，API Key 管理不可用，请稍后重试", 502)
+        if purge_on_write and status == 200:
+            # 吊销成功了：本进程的 60s 正向缓存必须立刻清掉，否则刚删的 Key
+            # 还能在这里继续用最多一分钟 —— 那与「任一处吊销即时生效」矛盾。
+            unified_auth.cache_clear()
+        self.send_response(status)
+        self.send_header("Content-Type", rctype or "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(rbody)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(rbody)
 
     # ---------------- MCP Streamable HTTP 端点 ----------------
     # 复用 scripts/mcp_server.py 的工具层（同一份工具声明与实现），
@@ -868,9 +967,9 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/apikeys":
-            # MCP 长期 API Key 列表（mcp_apikeys 表，UUID4；一用户多把，可增删）
-            # 本人可见完整明文（网页要能直接复制），他人 Key 本接口取不到。
-            self._json({"ok": True, "keys": list_mcp_keys(uid)})
+            # MCP 长期 API Key 列表（0.7.1）：代理到主站，本地 mcp_apikeys 只留档。
+            # 前端路径不变，旧 8089 入口与将来单入口行为一致。
+            self._proxy_to_shopping("GET", path)
             return
 
         if path == "/api/families":
@@ -1154,19 +1253,10 @@ class Handler(BaseHTTPRequestHandler):
                         "note": "请立即复制保存，之后无法再查看完整值"})
             return
 
-        if path == "/api/apikeys":
-            key, name = create_mcp_key(uid, field("name"))
-            # 明文仅此一次返回；列表接口只给前缀
-            self._json({"ok": True, "api_key": key, "name": name,
-                        "note": "请立即复制保存，之后只能看到前缀"})
-            return
-
-        if path == "/api/apikeys/delete":
-            ok, msg = delete_mcp_key(uid, field("id"))
-            if not ok:
-                self._json_err(msg, 400)
-                return
-            self._json({"ok": True, "message": msg})
+        # /api/apikeys 与 /api/apikeys/delete 已在 do_POST 入口代理到主站（0.7.1），
+        # 这里保留不可达时的兜底提示，避免有人把代理提前 return 掉后静默走本地表。
+        if path in ("/api/apikeys", "/api/apikeys/delete"):
+            self._json_err("API Key 由主站统一管理，请先在主站登录后操作", 502)
             return
 
         if path == "/api/password":
@@ -1227,7 +1317,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = self.path.split("?")[0]
-        if path == "/mcp":
+        if path in ("/mcp", "/api/mcp"):
             # MCP 只支持 POST（SSE 流式响应暂不提供）
             self.send_response(405)
             self.send_header("Allow", "POST")

@@ -279,6 +279,36 @@ def ensure_schema():
     return created
 
 
+
+def utility_auth_base() -> str:
+    """水电费网关地址（仅用于吊销 Key 后通知它清缓存，回环）。"""
+    v = (os.environ.get("SHOPLOG_UTILITY_AUTH_BASE") or "").strip()
+    return (v or "http://127.0.0.1:8099").rstrip("/")
+
+
+def purge_utility_apikey_cache() -> bool:
+    """通知水电费进程清空 API Key 校验缓存（0.7.1 统一凭据用）。
+
+    为什么需要：水电费侧对「Key 是否有效」做 60s 正向缓存，用户在**购物 Tab**
+    里吊销 Key 时，那个缓存不会自己知道，会出现「主站已 401、水电费还 200」。
+    这里删完立刻喊一声，把窗口压到零。失败只记日志：吊销本身已成功，
+    最坏情况是水电费最多再放行 60 秒。
+    """
+    sec = internal_auth_token()
+    if not sec:
+        return False        # 内部通道未配置：水电费侧根本没启用 Key 校验
+    url = utility_auth_base() + "/api/internal/purge-apikey-cache"
+    req = urllib.request.Request(
+        url, data=b"{}", method="POST",
+        headers={"Content-Type": "application/json", "X-Internal-Token": sec})
+    try:
+        with urllib.request.urlopen(req, timeout=1.0) as resp:
+            return 200 <= resp.status < 300
+    except Exception:
+        # 水电费没起 / 端口变了：静默忽略，别把购物侧的管理操作拖慢或报错
+        return False
+
+
 def connect():
     conn = db.connect()
     return conn
@@ -1651,6 +1681,12 @@ class Handler(BaseHTTPRequestHandler):
             self._handle_internal_change_password()
         elif path == "/api/auth/users":
             self._handle_internal_list_users()
+        elif path == "/api/auth/verify-apikey":
+            # 0.7.1：水电费后端的 Bearer 通道把长期 Key 交到这里校验（只校验不签发）
+            self._handle_internal_verify_apikey()
+        elif path == "/api/auth/import-apikey":
+            # 0.7.1：历史 Key 收编（迁移脚本用；幂等，key 已存在则不动）
+            self._handle_internal_import_apikey()
         elif path == "/api/mcp":
             self._handle_mcp()
         elif path == "/api/add":
@@ -1851,6 +1887,114 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             conn.close()
         self._send(200, {"ok": True, "token": new_token})
+
+    def _handle_internal_verify_apikey(self):
+        """给同机 UtilityLog 用的**只校验、不签发**长期 API Key 接口（0.7.1）。
+
+        0.7.1 起全站只有一套 MCP / CLI 长期凭据：主站 ``mcp_apikeys`` 是唯一真相，
+        水电费后端不再读本地 ``mcp_apikeys`` / ``api_tokens`` 判身份，而是把 Bearer
+        交给这里校验。与 ``_handle_internal_verify_password`` 同一套三条防线
+        （回环来源 + 共享密钥 + 只校验不签发）。
+
+        入参用 body 而不是 query string：key 出现在 URL 里会被访问日志与
+        Referer 带走，body 至少不进日志。
+
+        未命中一律返回同一句 401，不区分「key 不存在 / 已停用 / 用户被停用」，
+        避免把内部通道变成 key 存在性的探测口。
+        """
+        if not self._internal_guard():
+            return
+        body = self._read_json() or {}
+        key = str(body.get("api_key") or "").strip()
+        if not key:
+            return self._send(400, {"ok": False, "error": "缺少 api_key"})
+        conn = connect()
+        try:
+            u = None
+            try:
+                ak = conn.execute(
+                    "SELECT user_id FROM mcp_apikeys WHERE api_key=? AND is_active=1",
+                    (key,)).fetchone()
+            except Exception:
+                ak = None   # 老库还没建 mcp_apikeys，退回 users.apikey
+            if ak is not None:
+                u = conn.execute("SELECT * FROM users WHERE id=?",
+                                 (ak["user_id"],)).fetchone()
+                if u is not None:
+                    try:
+                        conn.execute("UPDATE mcp_apikeys SET last_used=? WHERE api_key=?",
+                                     (now_str(), key))
+                        conn.commit()
+                    except Exception:
+                        pass
+            if u is None:
+                # 兼容尚未迁移的旧值 users.apikey（自助重置接口仍会轮换它）
+                u = conn.execute(
+                    "SELECT * FROM users WHERE apikey=? AND apikey IS NOT NULL AND apikey<>''",
+                    (key,)).fetchone()
+        finally:
+            conn.close()
+        if not u:
+            return self._send(401, {"ok": False, "error": "invalid api key"})
+        d = dict(u)
+        if not d.get("is_active", 1) or d.get("deleted_at"):
+            # 账号停用 / 进回收站：已签发的 Key 立即失效
+            return self._send(401, {"ok": False, "error": "invalid api key"})
+        self._send(200, {"ok": True, "user": {
+            "id": d.get("id"),
+            "username": d.get("username"),
+            "display_name": d.get("display_name") or d.get("username") or "",
+            "is_active": 1,
+        }})
+
+    def _handle_internal_import_apikey(self):
+        """把水电费库里的历史 Key 收编进主站（0.7.1 迁移专用，回环 + 共享密钥）。
+
+        为什么要这个接口：水电费的库账号 ``ul_app`` 没有 shoppinglog 库权限，
+        导入脚本读不到也写不了 ``shoppinglog.mcp_apikeys``，只能由主站代写。
+
+        幂等：``api_key`` 已存在直接返回 ``existed``，不重复插入、不改动原记录
+        （重复执行导入脚本应当是空操作）。返回 ``id`` 便于脚本记录回滚点。
+        """
+        if not self._internal_guard():
+            return
+        body = self._read_json() or {}
+        username = str(body.get("username") or "").strip()
+        key = str(body.get("api_key") or "").strip()
+        if not username or not key:
+            return self._send(400, {"ok": False, "error": "缺少 username / api_key"})
+        name = str(body.get("name") or "").strip()[:64] or ("imported-" + key[:8])
+        conn = connect()
+        try:
+            u = conn.execute("SELECT id, username FROM users WHERE username=?",
+                             (username,)).fetchone()
+            if u is None:
+                return self._send(404, {"ok": False,
+                                        "error": f"主站无此用户：{username}"})
+            uid = u["id"]
+            try:
+                row = conn.execute("SELECT id, user_id FROM mcp_apikeys WHERE api_key=?",
+                                   (key,)).fetchone()
+            except Exception:
+                return self._send(500, {"ok": False, "error": "mcp_apikeys 表不存在"})
+            if row is not None:
+                same = int(row["user_id"]) == int(uid)
+                return self._send(200, {"ok": True, "id": row["id"], "existed": True,
+                                        "user_id": row["user_id"], "same_user": same})
+            conn.execute(
+                "INSERT INTO mcp_apikeys(user_id, name, api_key, is_active, created_at) "
+                "VALUES (?,?,?,1,?)", (uid, name, key, now_str()))
+            conn.commit()
+            new_id = None
+            try:
+                got = conn.execute("SELECT id FROM mcp_apikeys WHERE api_key=?",
+                                   (key,)).fetchone()
+                new_id = got["id"] if got is not None else None
+            except Exception:
+                pass
+            self._send(200, {"ok": True, "id": new_id, "existed": False, "user_id": uid})
+        finally:
+            conn.close()
 
     def _handle_internal_list_users(self):
         """给迁移脚本用的**只读**用户清单（回环 + 共享密钥）。
@@ -2639,6 +2783,9 @@ class Handler(BaseHTTPRequestHandler):
         ok, msg = delete_mcp_key(user["id"], body.get("id"))
         if not ok:
             return self._send(400, {"ok": False, "error": msg})
+        # 0.7.1：Key 全站通用，吊销必须同时打到水电费进程 —— 否则它那侧 60s
+        # 正向缓存还会放行。best-effort：失败不影响吊销结果，最多晚一分钟失效。
+        purge_utility_apikey_cache()
         self._send(200, {"ok": True, "message": msg})
 
     # ---- 管理员：用户管理（启停 / 设管理员 / 重置密码 / 删除） ----
