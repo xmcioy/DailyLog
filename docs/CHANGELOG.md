@@ -33,7 +33,7 @@ MCP 的 JSON-RPC 分发两份（157 行 + 707 行）、部署与判活逻辑三�
 - **测试一个入口**：`python3 scripts/run_tests.py` 一次跑完主站单测 + 水电费单测 + MCP 协议测试。
 - **版本号统一**：`utility/__version__` 改为读仓库根 `VERSION`（原先硬编码 `0.6.0`，与主站漂移）。
 - **修**：`utility/scripts/deploy.sh` 的 `rsync --delete` 未排除 `backups/`，会把迁移与导入脚本的自动备份删掉 —— 已加排除。
-- **修**：`HEAD /utility/` 原先 501，静态与页面路由现在正确返回 200 与 `Content-Length`。
+- **修**：`HEAD /utility/` 原先返回 501（后端不支持 HEAD），现在返回与 GET 一致的状态码（未登录 302 → 登录页、已登录 200），静态资源正确带 `Content-Length`。
 
 ### 验证
 
