@@ -1,26 +1,40 @@
 ; =============================================================================
-; UtilityLog 认证网关（127.0.0.1:8099）—— 单入口版 supervisor 模板（0.7.0 起）
+; UtilityLog（水电费）—— supervisor 模板（0.8.0）
+; 监听 127.0.0.1:8099，由 nginx 8088 反代 /utility/ 并剥掉前缀
 ;
-; 变化点（相对旧的 utilitylog.ini）：
-;   1. 源码目录搬进了 monorepo： $HOME/project/ShoppingLog/utility
-;      （运行目录仍然是独立的 $HOME/myapp/utilitylog，数据/凭据/日志不跟仓库走）
-;   2. 新增 UL_PUBLIC_PREFIX=/utility：UtilityLog 生成的登录跳转、Cookie 路径、
-;      静态资源前缀统一挂到 /utility 下，页面里不必再写死子路径
-;   3. 新增 UL_SHOPLOG_AUTH_BASE 与 UL_INTERNAL_AUTH_TOKEN：认证改由 ShoppingLog
-;      统一用户表负责，本进程只做「校验 + 转发」，不再自己建账号
-;      —— token 值不要写进仓库。下面用占位符，由运行目录下的 auth_config.json
-;         或 supervisord 环境变量注入（推荐 auth_config.json，权限 600）
+; 与 docs/supervisor.shoppinglog.ini.example 是**两个 program、两份 ini**，
+; 字段顺序与风格保持一致。保留双进程的三个理由（库权限隔离 / PDF 解析 CPU 隔离 /
+; 故障域）见 docs/ARCHITECTURE.md。
+;
+; 0.7.0 起认证由 ShoppingLog 统一负责：本进程只做 /utility 前缀下的网关，
+; 用户、密码、登录态（shopping_token Cookie）、MCP 长期凭据全部在主站。
+; 本进程用 UL_APP_DIR 下的库（ul_app 账号没有 shoppinglog 权限），
+; 需要校验时向主站发本机回环请求（X-Internal-Token 互认）。
+;
+; 占位符（按实际环境替换）：
+;   <PYTHON>            带 pymysql 的 Python 解释器（与主站同一个，由 deploy_common.sh 选出）
+;   <UTILITY_SRC>       源码目录：本仓库 utility/
+;   <UTILITY_RUN_DIR>   运行数据目录（db_config.json / auth_config.json / 账单 / 日志）
+;   <PORT>              监听端口，默认 8099
+;   <SHOPLOG_AUTH_BASE> 主站回环地址，默认 http://127.0.0.1:8787
 ;
 ; 使用：
 ;   cp docs/supervisor.utilitylog.ini.example ~/myapp/supervisor/conf.d/utilitylog.ini
 ;   supervisorctl -c ~/myapp/supervisor/supervisord.conf reread && update
-;   # 只改配置不重启线上服务时：不要执行 update/restart，等人工窗口
+;   # 只改配置不上线时：不要 update/restart，等人工窗口
+;
+; 注意：
+;   · 内部认证材料放在 <UTILITY_RUN_DIR>/auth_config.json（权限 600）或环境变量
+;     UL_INTERNAL_AUTH_TOKEN，由部署脚本注入，不要写进仓库；
+;   · UL_PUBLIC_PREFIX=/utility 决定登录跳转、Cookie 路径、静态资源前缀；
+;   · 启动顺序不敏感：本进程只监听本地端口，主站不可用时会只读回退本地
+;     unified_users 镜像，不会起不来。
 ; =============================================================================
 
 [program:utilitylog]
-command=<PYTHON> auth_server.py --port 8099
-directory=<UTILITY_RUN_DIR>
-environment=UL_APP_DIR="<UTILITY_RUN_DIR>",UL_BACKEND="mysql",UL_PUBLIC_PREFIX="/utility",UL_SHOPLOG_AUTH_BASE="http://127.0.0.1:8787",PYTHONUNBUFFERED="1"
+command=<PYTHON> auth_server.py --port <PORT>
+directory=<UTILITY_SRC>
+environment=UL_APP_DIR="<UTILITY_RUN_DIR>",UL_BACKEND="mysql",UL_PUBLIC_PREFIX="/utility",UL_SHOPLOG_AUTH_BASE="<SHOPLOG_AUTH_BASE>",PYTHONUNBUFFERED="1"
 autostart=true
 autorestart=true
 startsecs=3
@@ -33,7 +47,3 @@ stdout_logfile=<UTILITY_RUN_DIR>/auth_server.log
 stdout_logfile_maxbytes=50MB
 stdout_logfile_backups=3
 redirect_stderr=true
-
-; 依赖排序说明：两个 program 各放各的 ini（shoppinglog.ini / utilitylog.ini），
-; 都只是监听本地端口，互不阻塞启动；UtilityLog 在 ShoppingLog 不可用时会只读回退
-; 本地历史 users 表，不会因为启动顺序反过来而起不来。

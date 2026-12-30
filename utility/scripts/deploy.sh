@@ -29,6 +29,12 @@
 # ============================================================
 set -euo pipefail
 
+# 公共部署函数（Python 解释器 / supervisord 判活 / 健康探针）：0.8.0 与主站共用一份
+_UL_DEPLOY_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=../../shared/deploy_common.sh
+. "$_UL_DEPLOY_DIR/../../shared/deploy_common.sh"
+DC_TAG="deploy-utility"
+
 # ---------- 路径与环境（$HOME 推导，不硬编码用户名） ----------
 # 0.7.0 起本子系统并入了 ShoppingLog 的 monorepo，源码位置从
 # $HOME/project/UtilityLog 变成 $HOME/project/ShoppingLog/utility。
@@ -48,15 +54,9 @@ APP_DIR="${UL_APP_DIR:-$HOME/myapp/utilitylog}"
 #    导致「代码按 3.14 写、服务仍跑 3.9」的分裂状态 —— 统一从 resolve_python 取。
 # 优先级：UL_PYTHON 显式指定 > uv 管理的 cpython-3.14 > PATH 上的 python3.14 > 系统 python3
 resolve_python() {
-  local p
-  if [ -n "${UL_PYTHON:-}" ]; then printf '%s' "$UL_PYTHON"; return 0; fi
-  for p in "$HOME"/.local/share/uv/python/cpython-3.14.7-macos-*/bin/python3.14 \
-           "$HOME"/.local/share/uv/python/cpython-3.14-macos-*/bin/python3.14; do
-    if [ -x "$p" ]; then printf '%s' "$p"; return 0; fi
-  done
-  p=$(command -v python3.14 2>/dev/null || true)
-  if [ -n "$p" ] && [ -x "$p" ]; then printf '%s' "$p"; return 0; fi
-  printf '%s' /usr/bin/python3
+  # 策略统一在 shared/deploy_common.sh：UL_PYTHON 显式指定 > uv 的 cpython-3.14
+  # > PATH 上的 python3.14 > Marvis 内置 runtime > 系统 python3。
+  dc_resolve_python "" "${UL_PYTHON:-}"
 }
 PY="$(resolve_python)"
 # launchd 标签由当前用户名派生（可用 UL_LAUNCHD_LABEL 覆盖），不硬编码具体用户名
@@ -87,23 +87,18 @@ SUP_PROG="utilitylog"
 
 # 找 supervisorctl：环境变量 > supervisor 自带的那个（uv 3.14） > PATH 上的
 find_supctl() {
-  local p
-  p=$(ls "$HOME/.local/share/uv/python"/*/bin/supervisorctl 2>/dev/null | head -1 || true)
-  [ -n "$p" ] || p=$(command -v supervisorctl 2>/dev/null || true)
-  [ -n "$p" ] && [ -x "$p" ] && printf '%s' "$p"
+  # 实现统一在 shared/deploy_common.sh（环境变量 > uv 自带 > PATH）
+  dc_find_supervisorctl
 }
 
 sup() {
-  local ctl
-  ctl=$(find_supctl) || return 1
-  "$ctl" -c "$SUP_CONF" "$@"
+  dc_sup "$@"
 }
 
 # 中心化 supervisord 是否活着（能应答 pid 查询）
 supervisor_alive() {
-  [ -f "$SUP_CONF" ] || return 1
-  find_supctl >/dev/null 2>&1 || return 1
-  sup pid >/dev/null 2>&1   # pid 不带参数才是 supervisord 自身
+  # 只认 supervisorctl pid（不能看全量 status 的返回码：STOPPED 会把整体置 3）
+  dc_sup_alive
 }
 
 # 往 conf.d/ 写 utilitylog.ini（幂等；与 shoppinglog.ini 同一风格）
@@ -151,6 +146,7 @@ RSYNC_EXCLUDES=(
   --exclude='site/data.js'
   --exclude='db_config.json'
   --exclude='auth_config.json'
+  --exclude='backups/'   # 迁移/导入脚本的自动备份（0.8.0：--delete 会误删）
   --exclude='.auth_tokens.json'
   --exclude='.htpasswd'
   --exclude='*.log'
@@ -429,15 +425,10 @@ EOF
 
 # 等待服务端口就绪（进程启动 + 绑定端口需要时间）
 wait_ready() {
-  local i=0
-  while [ "$i" -lt 40 ]; do
-    if [ "$(http_code "$AUTH_PORT" /login.html)" = "200" ]; then
-      return 0
-    fi
-    sleep 0.5
-    i=$((i + 1))
-  done
-  return 1
+  # 就绪判据：/api/me 返回 401（服务在应答、鉴权链路正常）。
+  # 历史版本探 /login.html 是否 200 —— 0.7.0 统一登录后该路径固定 302，
+  # 探针必然超时，会把「supervisord 已重启成功」误判为失败并转 standalone 启动。
+  dc_wait_http_code "$AUTH_PORT" "/api/me" 401 40 0.5
 }
 
 # 停掉旧实例：supervisord 管理的 + launchd 管理的 + pidfile 记录的 + 仍占用端口的残留

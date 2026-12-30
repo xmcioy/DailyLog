@@ -19,6 +19,12 @@
 # =============================================================================
 set -euo pipefail
 
+# 公共部署函数：Python 解释器选择 / supervisord 判活 / 健康探针（0.8.0 三处合一）
+_DEPLOY_SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=../shared/deploy_common.sh
+. "$_DEPLOY_SELF_DIR/../shared/deploy_common.sh"
+DC_TAG="deploy"
+
 SRC="${SHOPLOG_SRC:-$HOME/project/ShoppingLog}"
 APP="${SHOPLOG_APP:-$HOME/myapp/shoppinglog}"
 PORT="${SHOPLOG_PORT:-8787}"
@@ -95,22 +101,18 @@ fi
 
 # ---------- 升级/重启服务 ----------
 # 前置检查：MySQL 模式必须有 pymysql，否则一重启就把线上打挂（ModuleNotFoundError）。
-# PATH 上的 python3 未必装了这个包，所以先探测，必要时换解释器，都不行就中止。
+# 解释器选择策略统一在 shared/deploy_common.sh（uv 3.14 优先——与 supervisor ini 里的
+# command 一致，避免「部署脚本用 3.11、服务跑 3.14」；MySQL 还要求 import pymysql 通过）：
+# PATH 上的 python3 未必装了这个包，dc_resolve_python 会逐个候选验证，都不行就中止。
 if [ "$ENGINE" = "mysql" ]; then
-  if ! "$PY" -c "import pymysql" >/dev/null 2>&1; then
-    for cand in \
-      "$HOME/.local/share/uv/python/cpython-3.14-macos-aarch64-none/bin/python3.14" \
-      "$HOME/Library/Application Support/com.tencent.mac.marvis/components/MarvisAgent/Versions/1.0.0.10409/runtime/python311/bin/python3.11" \
-      "$(command -v python3.11 || true)" \
-      "$(command -v python3.12 || true)"; do
-      if [ -n "$cand" ] && [ -x "$cand" ] && "$cand" -c "import pymysql" >/dev/null 2>&1; then
-        PY="$cand"; log "当前 python3 缺 pymysql，改用: $PY"
-        break
-      fi
-    done
+  if ! PY="$(dc_resolve_python pymysql "")"; then
+    die "engine=mysql 但找不到带 pymysql 的解释器。请先 'python3 -m pip install pymysql'，或用 SHOPLOG_PY 指定带该模块的解释器。"
   fi
-  "$PY" -c "import pymysql" >/dev/null 2>&1 || die \
-    "engine=mysql 但 $PY 缺少 pymysql。请先 '$PY -m pip install pymysql'，或用 SHOPLOG_PY 指定带该模块的解释器。"
+  log "解释器: ${PY}（已确认带 pymysql）"
+else
+  if ! PY="$(dc_resolve_python "" "")"; then
+    die "找不到可用的 python3 解释器"
+  fi
 fi
 
 log "升级部署: 重启服务 (port $PORT)"
@@ -137,42 +139,15 @@ SUP_CTL="${SHOPLOG_SUPERVISOR_CTL:-}"
 mkdir -p "$APP/logs"
 cd "$SRC"
 
-# 找 supervisorctl：环境变量 > supervisor 自带的那个 > PATH 上的
-if [ -z "$SUP_CTL" ]; then
-  for cand in \
-    "$HOME/.local/share/uv/python/cpython-3.14-macos-aarch64-none/bin/supervisorctl" \
-    "$(dirname "$PY" 2>/dev/null)/supervisorctl" \
-    "$(command -v supervisorctl || true)"; do
-    [ -n "$cand" ] && [ -x "$cand" ] && { SUP_CTL="$cand"; break; }
-  done
-fi
-sup() { "$SUP_CTL" -c "$SUP_CONF" "$@"; }
-
-# supervisord 是否活着：只认 `supervisorctl pid`。
-# 千万别用 `supervisorctl status`（全量）的返回码判断——只要有一个程序是 STOPPED，
-# 它整体就返回 3，看起来像"supervisor 不可用"，部署于是错误回退到 double-fork 抢 8787 端口。
-sup_alive() { sup pid >/dev/null 2>&1; }
-
-# 某程序在 supervisor 里的状态（RUNNING/STOPPED/...）；未纳管或查询失败返回空串。
-# 未纳管时 supervisorctl 输出的是 "<prog>: ERROR (no such process)"（以程序名开头、后面跟冒号），
-# 所以不能只看返回码，要确认首字段就是程序名本身。
-sup_prog_state() {
-  local out
-  out="$(sup status "$PROG" 2>&1 || true)"
-  case "$out" in
-    *"no such process"*) return 0 ;;
-  esac
-  printf '%s\n' "$out" | awk -v p="$PROG" '$1==p { print $2; exit }'
-}
+# supervisorctl / 判活 / 状态：实现统一在 shared/deploy_common.sh（0.8.0）
+# 这里只保留本脚本沿用的变量名与函数名，避免大改调用点。
+SUP_CTL="$(dc_find_supervisorctl || true)"
+sup() { dc_sup "$@"; }
+sup_alive() { dc_sup_alive; }
+sup_prog_state() { dc_sup_prog_state "$PROG"; }
 
 # 等健康检查通过（服务刚被拉起时给点时间，最多 ~30s）
-wait_health() {
-  for _ in $(seq 1 15); do
-    curl -sf "http://127.0.0.1:$PORT/api/health" >/dev/null 2>&1 && return 0
-    sleep 2
-  done
-  return 1
-}
+wait_health() { dc_wait_http "http://127.0.0.1:$PORT/api/health" 15 2; }
 
 if [ -z "$SUP_CTL" ] || [ ! -x "$SUP_CTL" ] || [ ! -f "$SUP_CONF" ]; then
   # 真的没有 supervisor：明确说清楚是"找不到工具/配置"，而不是"没在跑"
