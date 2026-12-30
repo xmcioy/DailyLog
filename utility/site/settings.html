@@ -1,0 +1,420 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>设置 · UtilityLog</title>
+<style>
+  :root{
+    --bg:#f6f7f9; --card:#fff; --text:#1f2937; --sub:#6b7280; --line:#e5e7eb;
+    --brand:#2563eb; --danger:#dc2626; --ok:#059669;
+  }
+  @media (prefers-color-scheme: dark){
+    :root{--bg:#111827;--card:#1f2937;--text:#f3f4f6;--sub:#9ca3af;--line:#374151;}
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);
+    font:14px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+  .wrap{max-width:860px;margin:0 auto;padding:24px 16px 64px}
+  h1{font-size:20px;margin:0 0 4px}
+  .hint{color:var(--sub);font-size:13px;margin-bottom:20px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:12px;
+    padding:20px;margin-bottom:16px}
+  .card h2{font-size:15px;margin:0 0 4px;display:flex;align-items:center;gap:8px}
+  .card p.desc{color:var(--sub);font-size:12.5px;margin:0 0 14px}
+  label{display:block;font-size:13px;margin:10px 0 4px;color:var(--sub)}
+  input,select{width:100%;padding:9px 11px;border:1px solid var(--line);border-radius:8px;
+    background:var(--bg);color:var(--text);font-size:14px;font-family:inherit}
+  button{padding:8px 16px;border:0;border-radius:8px;background:var(--brand);color:#fff;
+    font-size:13.5px;cursor:pointer;font-family:inherit}
+  button:hover{opacity:.9}
+  button.ghost{background:transparent;border:1px solid var(--line);color:var(--text)}
+  button.danger{background:var(--danger)}
+  button:disabled{opacity:.5;cursor:default}
+  .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px}
+  .mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;
+    word-break:break-all}
+  .keybox{background:var(--bg);border:1px dashed var(--line);border-radius:8px;
+    padding:10px 12px;margin:10px 0}
+  .tag{display:inline-block;padding:1px 7px;border-radius:999px;font-size:11px;
+    background:#dbeafe;color:#1e40af}
+  .tag.owner{background:#dcfce7;color:#166534}
+  .msg{font-size:13px;margin-top:10px;padding:8px 12px;border-radius:8px}
+  .msg.ok{background:#dcfce7;color:#166534}
+  .msg.err{background:#fee2e2;color:#991b1b}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  th,td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--line)}
+  th{color:var(--sub);font-weight:500;font-size:12px}
+  .nav{display:flex;gap:14px;margin-bottom:16px;font-size:13px}
+  .nav a{color:var(--brand);text-decoration:none}
+  .nav a:hover{text-decoration:underline}
+  .hidden{display:none}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>设置</h1>
+  <div class="hint" id="whoami">加载中…</div>
+  <div class="nav">
+    <a href="/">← 返回看板</a>
+    <a href="/logout">退出登录</a>
+  </div>
+
+  <!-- MCP API Key -->
+  <div class="card">
+    <h2>MCP API Key</h2>
+    <p class="desc">
+      供 MCP / AI 技能 / 外部脚本调用（<span class="mono">Authorization: Bearer &lt;key&gt;</span>）。
+      一个账号可持有多把，统一 UUID4 格式，存库持久，服务重启不丢；<b>下方列表显示完整 Key，可逐行一键复制</b>（仅本人可见，他人不可见）。
+    </p>
+    <div class="row" style="align-items:flex-end">
+      <div style="flex:1;min-width:180px">
+        <label for="keyName" style="margin-top:0">备注名（可选）</label>
+        <input id="keyName" placeholder="如：家里脚本 / Marvis MCP">
+      </div>
+      <button id="btnAddKey">添加 API Key</button>
+    </div>
+    <div class="keybox" id="newKeyBox" style="display:none">
+      <div class="mono" id="keyDisplay"></div>
+    </div>
+    <div class="row" id="newKeyRow" style="display:none">
+      <button class="ghost" id="btnCopyKey">复制新 Key</button>
+      <span class="hint" style="margin:0">完整值不随页面关闭消失，之后可在下方列表再复制</span>
+    </div>
+    <div id="keyMsg"></div>
+    <div id="keyList" style="margin-top:14px"></div>
+  </div>
+
+  <!-- 修改密码 -->
+  <div class="card">
+    <h2>修改密码</h2>
+    <p class="desc">修改后所有已登录会话将失效，需要重新登录。</p>
+    <label for="oldPass">原密码</label>
+    <input type="password" id="oldPass" autocomplete="current-password">
+    <label for="newPass">新密码（至少 6 位）</label>
+    <input type="password" id="newPass" autocomplete="new-password">
+    <label for="newPass2">确认新密码</label>
+    <input type="password" id="newPass2" autocomplete="new-password">
+    <div class="row"><button id="btnChangePass">修改密码</button></div>
+    <div id="passMsg"></div>
+  </div>
+
+  <!-- 家庭共享 -->
+  <div class="card">
+    <h2>家庭共享</h2>
+    <p class="desc">
+      共享后对方拥有<strong>同等管理权限</strong>：可查看、上传、修改、删除该家庭的账单。
+      仅家庭拥有者可以增删成员。
+    </p>
+    <div id="familyList"><div class="hint">加载中…</div></div>
+  </div>
+
+<script>
+const $ = id => document.getElementById(id);
+
+function esc(s){
+  return String(s == null ? "" : s).replace(/[&<>"']/g, c =>
+    ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+}
+
+function showMsg(el, text, kind){
+  el.innerHTML = `<div class="msg ${kind}">${esc(text)}</div>`;
+  if (kind === "ok") setTimeout(() => { el.innerHTML = ""; }, 4000);
+}
+
+async function api(path, opts){
+  const r = await fetch(path, Object.assign({credentials:"same-origin"}, opts||{}));
+  let data = null;
+  try { data = await r.json(); } catch(e) { data = {ok:false, error:"响应解析失败"}; }
+  if (r.status === 401){
+    location.href = "/login.html";
+    throw new Error("未登录");
+  }
+  return {status:r.status, data};
+}
+
+// ---------- 用户信息 ----------
+async function loadMe(){
+  try{
+    const {data} = await api("/api/me");
+    if (data.ok){
+      const u = data.user;
+      $("whoami").textContent = `当前账号：${u.username}` +
+        (u.display_name && u.display_name !== u.username ? `（${u.display_name}）` : "");
+    }
+  } catch(e){}
+}
+
+// ---------- MCP API Key（一用户多把，UUID4）----------
+async function loadKeys(){
+  try{
+    const {data} = await api("/api/apikeys");
+    if (!data.ok) return;
+    const list = data.keys || [];
+    if (!list.length){
+      $("keyList").innerHTML = `<div class="hint">还没有 API Key，点上方「添加 API Key」创建</div>`;
+      return;
+    }
+    const rows = list.map(k => {
+      // Key 列直接渲染完整明文（等宽、可选中），每行给一个「复制」按钮；
+      // 若服务端只回 prefix（旧版本/脱敏），退化为展示 prefix 且复制按钮禁用。
+      const full = k.api_key || "";
+      const shown = full || k.prefix || "";
+      const cell = full
+        ? `<span class="mono" style="user-select:text;-webkit-user-select:text">${esc(full)}</span>`
+        : `<span class="mono">${esc(shown)}</span>`;
+      const copyBtn = full
+        ? `<button class="ghost sm" data-copy="${esc(k.id)}">复制</button>`
+        : `<button class="ghost sm" disabled title="服务端未返回完整 Key">复制</button>`;
+      return `<tr>
+      <td>${esc(k.name || "-")}</td>
+      <td style="max-width:420px">${cell}</td>
+      <td>${esc(k.created_at || "-")}</td>
+      <td>${esc(k.last_used || "从未使用")}</td>
+      <td style="white-space:nowrap">${copyBtn} <button class="ghost sm" data-del="${esc(k.id)}" data-name="${esc(k.name || "")}">删除</button></td>
+    </tr>`;}).join("");
+    $("keyList").innerHTML = `<table>
+      <thead><tr><th>备注名</th><th>Key</th><th>创建时间</th><th>最近使用</th><th>操作</th></tr></thead>
+      <tbody>${rows}</tbody></table>`;
+    $("keyList").querySelectorAll("button[data-del]").forEach(b => {
+      b.onclick = () => deleteKey(b.getAttribute("data-del"), b.getAttribute("data-name"));
+    });
+    $("keyList").querySelectorAll("button[data-copy]").forEach(b => {
+      const hit = list.find(k => String(k.id) === String(b.getAttribute("data-copy")));
+      b.onclick = () => copyText(hit && hit.api_key ? hit.api_key : "", $("keyMsg"), b);
+    });
+  } catch(e){}
+}
+
+async function addKey(){
+  const btn = $("btnAddKey");
+  btn.disabled = true;
+  try{
+    const {data} = await api("/api/apikeys", {
+      method:"POST",
+      headers:{"Content-Type":"application/x-www-form-urlencoded"},
+      body:new URLSearchParams({name:$("keyName").value || ""}).toString()
+    });
+    if (data.ok){
+      $("keyDisplay").textContent = data.api_key;
+      $("newKeyBox").style.display = "";
+      $("newKeyRow").style.display = "";
+      $("keyName").value = "";
+      showMsg($("keyMsg"), "已创建，点「复制新 Key」或下方列表的「复制」即可复制（列表随时可查看完整值）", "ok");
+      loadKeys();
+    } else {
+      showMsg($("keyMsg"), data.error || "创建失败", "err");
+    }
+  } catch(e){
+    showMsg($("keyMsg"), "请求失败：" + e.message, "err");
+  } finally { btn.disabled = false; }
+}
+
+async function deleteKey(id, name){
+  if (!confirm(`删除后该 Key 立即失效，使用它的 MCP / 脚本需换新 Key。确认删除${name ? "「" + name + "」" : ""}？`)) return;
+  try{
+    const {data} = await api("/api/apikeys/delete", {
+      method:"POST",
+      headers:{"Content-Type":"application/x-www-form-urlencoded"},
+      body:new URLSearchParams({id:String(id)}).toString()
+    });
+    if (data.ok){
+      showMsg($("keyMsg"), "已删除", "ok");
+      loadKeys();
+    } else {
+      showMsg($("keyMsg"), data.error || "删除失败", "err");
+    }
+  } catch(e){
+    showMsg($("keyMsg"), "请求失败：" + e.message, "err");
+  }
+}
+
+$("btnAddKey").onclick = addKey;
+
+/* 通用复制：优先 Clipboard API，不可用/被拒时降级到 execCommand，
+   再失败就明确提示「手动选中复制」，绝不静默失败。 */
+async function copyText(text, msgEl, btn){
+  const box = msgEl || $("keyMsg");
+  const tip = (t, kind) => { try{ showMsg(box, t, kind); }catch(e){} };
+  const flash = () => {
+    if (!btn) return;
+    const old = btn.textContent;
+    btn.textContent = "已复制";
+    setTimeout(() => { btn.textContent = old; }, 1200);
+  };
+  const t = text || "";
+  if (!t){ tip("没有可复制的 Key", "err"); return false; }
+  const legacy = () => {
+    const ta = document.createElement("textarea");
+    ta.value = t;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.top = "-1000px";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    ta.setSelectionRange(0, t.length);
+    let ok = false;
+    try{ ok = document.execCommand("copy"); }catch(e){ ok = false; }
+    document.body.removeChild(ta);
+    return ok;
+  };
+  if (navigator.clipboard && navigator.clipboard.writeText){
+    try{
+      await navigator.clipboard.writeText(t);
+      tip("已复制到剪贴板", "ok"); flash(); return true;
+    }catch(e){
+      if (legacy()){ tip("已复制（降级模式）", "ok"); flash(); return true; }
+      tip("浏览器拒绝了剪贴板权限：请手动选中 Key 后按 ⌘C 复制", "err"); return false;
+    }
+  }
+  if (legacy()){ tip("已复制（降级模式）", "ok"); flash(); return true; }
+  tip("当前浏览器不支持自动复制：请手动选中 Key 后按 ⌘C 复制", "err");
+  return false;
+}
+
+$("btnCopyKey").onclick = async () => {
+  const v = $("keyDisplay").textContent.trim();
+  if (!v){ showMsg($("keyMsg"), "没有可复制的 Key，请先添加", "err"); return; }
+  await copyText(v, $("keyMsg"), $("btnCopyKey"));
+};
+
+loadKeys();
+
+// ---------- 修改密码 ----------
+$("btnChangePass").onclick = async () => {
+  const oldP = $("oldPass").value, newP = $("newPass").value, newP2 = $("newPass2").value;
+  if (!oldP || !newP) return showMsg($("passMsg"), "请填写原密码与新密码", "err");
+  if (newP !== newP2) return showMsg($("passMsg"), "两次输入的新密码不一致", "err");
+  if (newP.length < 6) return showMsg($("passMsg"), "新密码至少 6 位", "err");
+  const btn = $("btnChangePass");
+  btn.disabled = true;
+  try{
+    const {data} = await api("/api/password", {
+      method:"POST",
+      headers:{"Content-Type":"application/x-www-form-urlencoded"},
+      body:new URLSearchParams({old:oldP, new:newP}).toString()
+    });
+    if (data.ok){
+      showMsg($("passMsg"), "密码已修改，即将跳转登录页…", "ok");
+      setTimeout(() => location.href = "/login.html", 1200);
+    } else {
+      showMsg($("passMsg"), data.error || "修改失败", "err");
+    }
+  } catch(e){
+    showMsg($("passMsg"), "请求失败：" + e.message, "err");
+  } finally { btn.disabled = false; }
+};
+
+// ---------- 家庭共享 ----------
+async function loadFamilies(){
+  try{
+    const {data} = await api("/api/families");
+    if (!data.ok) return;
+    const fams = data.families || [];
+    if (!fams.length){
+      $("familyList").innerHTML = `<div class="hint">还没有家庭</div>`;
+      return;
+    }
+    const blocks = [];
+    for (const f of fams){
+      blocks.push(`<div style="border:1px solid var(--line);border-radius:10px;
+        padding:12px;margin-bottom:12px" data-fid="${Number(f.id)}">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <b>${esc(f.name)}</b>
+          <span class="tag ${f.role === "owner" ? "owner" : ""}">
+            ${f.role === "owner" ? "拥有者" : "共享成员"}</span>
+          ${f.role !== "owner" && f.owner ? `<span class="hint"
+            style="margin:0">来自 ${esc(f.owner)}</span>` : ""}
+        </div>
+        <div class="members" style="margin-top:10px">
+          <div class="hint">加载成员…</div>
+        </div>
+        ${f.can_manage_members ? `
+        <div class="row">
+          <input list="userOptions" class="shareInput" placeholder="用户名"
+            style="max-width:200px">
+          <button class="btnShare" data-fid="${Number(f.id)}">共享给此用户</button>
+        </div>` : `<div class="hint" style="margin-top:8px">
+          仅拥有者可管理成员</div>`}
+      </div>`);
+    }
+    $("familyList").innerHTML = blocks.join("") +
+      `<datalist id="userOptions"></datalist>`;
+
+    // 成员列表
+    for (const f of fams){
+      loadMembers(f.id);
+    }
+    // 可选用户
+    const ures = await api("/api/users");
+    if (ures.data.ok){
+      $("userOptions").innerHTML = (ures.data.users || [])
+        .map(u => `<option value="${esc(u.username)}">`).join("");
+    }
+    // 共享按钮
+    document.querySelectorAll(".btnShare").forEach(b => {
+      b.onclick = async () => {
+        const fid = b.dataset.fid;
+        const inp = b.parentElement.querySelector(".shareInput");
+        const target = (inp.value || "").trim();
+        if (!target) return alert("请输入用户名");
+        b.disabled = true;
+        try{
+          const {data} = await api(`/api/families/${fid}/members`, {
+            method:"POST",
+            headers:{"Content-Type":"application/x-www-form-urlencoded"},
+            body:new URLSearchParams({username:target}).toString()
+          });
+          if (data.ok){ inp.value = ""; loadMembers(fid); }
+          else alert(data.error || "共享失败");
+        } catch(e){ alert("请求失败：" + e.message); }
+        finally { b.disabled = false; }
+      };
+    });
+  } catch(e){}
+}
+
+async function loadMembers(fid){
+  const box = document.querySelector(`[data-fid="${fid}"] .members`);
+  if (!box) return;
+  try{
+    const {data} = await api(`/api/families/${fid}/members`);
+    if (!data.ok) { box.innerHTML = `<div class="hint">${esc(data.error || "读取失败")}</div>`; return; }
+    const members = data.members || [];
+    const rows = members.map(m => `<tr>
+      <td>${esc(m.username)}</td>
+      <td><span class="tag ${m.role === "owner" ? "owner" : ""}">
+        ${m.role === "owner" ? "拥有者" : "成员"}</span></td>
+      <td>${m.role === "owner" ? "" :
+        `<button class="ghost btnRemove" data-fid="${Number(fid)}"
+          data-user="${esc(m.username)}" style="padding:3px 10px;font-size:12px">移除</button>`}</td>
+    </tr>`).join("");
+    box.innerHTML = `<table><thead><tr><th>成员</th><th>角色</th><th></th></tr></thead>
+      <tbody>${rows}</tbody></table>`;
+    box.querySelectorAll(".btnRemove").forEach(b => {
+      b.onclick = async () => {
+        if (!confirm(`取消 ${b.dataset.user} 对该家庭的共享？`)) return;
+        b.disabled = true;
+        try{
+          const {data} = await api(
+            `/api/families/${b.dataset.fid}/members/remove`, {
+            method:"POST",
+            headers:{"Content-Type":"application/x-www-form-urlencoded"},
+            body:new URLSearchParams({username:b.dataset.user}).toString()
+          });
+          if (data.ok) loadMembers(fid);
+          else alert(data.error || "取消失败");
+        } catch(e){ alert("请求失败：" + e.message); }
+        finally { b.disabled = false; }
+      };
+    });
+  } catch(e){}
+}
+
+loadMe();
+loadKeys();
+loadFamilies();
+</script>
+</body>
+</html>
