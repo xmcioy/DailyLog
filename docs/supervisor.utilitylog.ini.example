@@ -1,0 +1,39 @@
+; =============================================================================
+; UtilityLog 认证网关（127.0.0.1:8099）—— 单入口版 supervisor 模板（0.7.0 起）
+;
+; 变化点（相对旧的 utilitylog.ini）：
+;   1. 源码目录搬进了 monorepo： $HOME/project/ShoppingLog/utility
+;      （运行目录仍然是独立的 $HOME/myapp/utilitylog，数据/凭据/日志不跟仓库走）
+;   2. 新增 UL_PUBLIC_PREFIX=/utility：UtilityLog 生成的登录跳转、Cookie 路径、
+;      静态资源前缀统一挂到 /utility 下，页面里不必再写死子路径
+;   3. 新增 UL_SHOPLOG_AUTH_BASE 与 UL_INTERNAL_AUTH_TOKEN：认证改由 ShoppingLog
+;      统一用户表负责，本进程只做「校验 + 转发」，不再自己建账号
+;      —— token 值不要写进仓库。下面用占位符，由运行目录下的 auth_config.json
+;         或 supervisord 环境变量注入（推荐 auth_config.json，权限 600）
+;
+; 使用：
+;   cp docs/supervisor.utilitylog.ini.example ~/myapp/supervisor/conf.d/utilitylog.ini
+;   supervisorctl -c ~/myapp/supervisor/supervisord.conf reread && update
+;   # 只改配置不重启线上服务时：不要执行 update/restart，等人工窗口
+; =============================================================================
+
+[program:utilitylog]
+command=<PYTHON> auth_server.py --port 8099
+directory=<UTILITY_RUN_DIR>
+environment=UL_APP_DIR="<UTILITY_RUN_DIR>",UL_BACKEND="mysql",UL_PUBLIC_PREFIX="/utility",UL_SHOPLOG_AUTH_BASE="http://127.0.0.1:8787",PYTHONUNBUFFERED="1"
+autostart=true
+autorestart=true
+startsecs=3
+startretries=20
+stopsignal=TERM
+stopwaitsecs=15
+stopasgroup=true
+killasgroup=true
+stdout_logfile=<UTILITY_RUN_DIR>/auth_server.log
+stdout_logfile_maxbytes=50MB
+stdout_logfile_backups=3
+redirect_stderr=true
+
+; 依赖排序说明：两个 program 各放各的 ini（shoppinglog.ini / utilitylog.ini），
+; 都只是监听本地端口，互不阻塞启动；UtilityLog 在 ShoppingLog 不可用时会只读回退
+; 本地历史 users 表，不会因为启动顺序反过来而起不来。

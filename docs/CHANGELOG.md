@@ -5,6 +5,115 @@
 
 ---
 
+## 0.7.0（2026-12-30）
+
+**一个站点两个 Tab：购物记录 + 水电费；monorepo 合并、统一用户体系、单域名单入口**
+
+### 仓库合并
+
+- UtilityLog 全量并入本仓库 `utility/` 子目录，用 subtree merge 保留完整提交历史
+  （`git log --oneline -- utility/` 计 40 次提交，双亲 `2c1d525` + `2ef29c2`）。
+  合并提交：`chore(monorepo): 合并 UtilityLog 到 utility/ 子目录`。
+- 主站 `scripts/`、`site/` 位置不变，避免改动既有部署脚本与 nginx root。
+
+### 统一用户体系
+
+- **唯一用户源 `shoppinglog.users`**。水电费后端的 MySQL 账号 `ul_app` 没有 `shoppinglog` 权限，
+  因此不跨库 JOIN，改为本机回环 HTTP 委托主站认证：
+  - 会话校验 → `GET /api/me`（正缓存 60s、负缓存 10s）；
+  - 口令校验 → `GET/POST /api/auth/verify-password`；
+  - 统一用户清单 → `GET /api/auth/users`（迁移脚本用，只读语义）。
+  - 三个内部接口都过 `_internal_guard()`：回环来源校验 + `X-Internal-Token` 常量时间比较，只校验不签发 token。
+- 新增 `utility/scripts/unified_auth.py`，负责上述委托与缓存；未配置 `internal_token` 时 Basic 通道自动禁用并告警。
+- **Cookie 统一为 `shopping_token`**（`Path=/; HttpOnly; SameSite=Lax`）。`utility/auth_server.py` 的
+  `COOKIE_NAME` 改为 `shopping_token`，`LEGACY_COOKIE_NAMES=("ul_token",)` 只在登出时清除，不再接受。
+- 水电费库新增 `unified_users` 镜像表（`id` / `username` / `display_name` / `is_active` / `synced_at`），
+  登录成功后按主站 id 幂等 upsert；`utility.py` 的 `user_id_by_name()` 先查镜像表再退回历史 `users` 表。
+- `verify_password()` 双向兼容：3 段 `pbkdf2_sha256$salt$hash`（主站，120000 次迭代）与
+  4 段 `pbkdf2_sha256$iters$salt$hash`（老 UtilityLog）。
+- 主站 `do_GET()` 补上 `/api/auth/users` 分支（此前只在 `do_POST()` 实现，导致迁移脚本取清单 404）。
+
+### 存量 user_id 迁移：`utility/scripts/migrate_unified_users.py`
+
+0.6.x 及以前，`families` / `family_members` / `bills_*` / `api_tokens` / `user_settings` / `mcp_apikeys`
+里的 `user_id` 是**旧 `utilitylog.users.id`**；0.7.0 起必须等于主站 `shoppinglog.users.id`
+（本机实测 `xmcioy`：旧 1 → 新 4）。不对齐的表现是「登录成功但家庭与账单全空」。
+
+```bash
+python3 utility/scripts/migrate_unified_users.py --dry-run   # 只打印计划，不写库、不备份
+python3 utility/scripts/migrate_unified_users.py             # 先备份再迁移
+```
+
+- **按 username 映射**，不硬编码 id。主站没有同名用户的历史账号原样保留、不动数据。
+- **执行前自动备份**到运行目录 `backups/migrate_unified_users_<YYYYmmdd-HHMMSS>.json`（`--no-backup` 可关）。
+- **幂等**：已对齐的数据不重复处理；台账表 `unified_user_migrations` 记录每次映射，可反复执行。
+- **两阶段 + 负 id 中转**：先把待搬数据挪到负 id，再落到目标 id，避免 id 空间交叉导致二次搬迁；
+  占用目标 id 但主站不存在的占位账号，其数据移入负 id 保留区（只保留不删）。
+- 迁移期间临时关闭外键约束（MySQL `FOREIGN_KEY_CHECKS=0` / SQLite `PRAGMA foreign_keys=OFF`），
+  **提交前**自检中转区已清空，提交后恢复约束并区分「保留区」与「迁移前既有孤儿」（后者只提示、不算失败）。
+- 报错文案与 `utility/scripts/utility.py` 保持一致：
+  `error: user '<x>' not found (用户需在主站 ShoppingLog 注册，再用 migrate_unified_users.py 同步到 utilitylog)`。
+- 主站不可用时 `--users-json <file>` 喂离线清单（格式同 `/api/auth/users`）。
+
+### 前端双 Tab
+
+- 新增 `site/uni-nav.js`：注入顶部「购物记录 `/`」「水电费 `/utility/`」两个 Tab，按 `pathname` 高亮，
+  不读接口、不碰 Cookie。主站 5 个页面（`index` / `login` / `register` / `public` / `expiry`）与
+  `utility/site/index.html`、`settings.html` 均已引入。
+- `site/login.html` 新增 `safeNext()`：只接受站内绝对路径（拒绝 `//` 与反斜杠），登录后跳 `?next=`。
+- `utility/site/*` 用 `API_BASE="/utility"` 与 `uApi()/api()` 包装，把页面里 `"/api/xxx"` 拼成 `/utility/api/xxx`；
+  401 跳 `/login.html?next=<当前路径>`。
+- 水电费子系统的独立登录/注册页下线：`/login`、`/register` 一律 302 到统一登录页。
+
+### 部署（单域名单入口）
+
+- 新增 `docs/nginx.single-entry.conf.example`：8088 单入口，
+  `server_name swthing.mhyper.online shopping.local`；`location ^~ /utility/` 反代 8099 并剥前缀；
+  `/api/` → 8787；`location = /uni-nav.js` 放行；旧域名 `swutil.mhyper.online` 对 `/utility/` 原样 301、
+  其余 301 到 `swthing.mhyper.online/utility$request_uri`。
+- 新增 `docs/supervisor.utilitylog.ini.example`：`UL_PUBLIC_PREFIX=/utility`、
+  `UL_SHOPLOG_AUTH_BASE=http://127.0.0.1:8787`，源码指向 `$HOME/project/ShoppingLog/utility`，运行目录仍独立。
+- `docs/supervisor.shoppinglog.ini.example` 补注：主站是唯一认证源，主站停掉会影响水电费的登录校验。
+- `utility/scripts/deploy.sh` 支持 monorepo 路径：新增 `UL_MONOREPO_DIR`，`UL_REPO_DIR` 回退；
+  `write_auth_config()` 幂等写 `$APP_DIR/auth_config.json`（不覆盖用户手填的键）；
+  `verify()` 期望未登录页面 302 到 `/login.html?next=`。
+- **线上生效配置本次未改**：`/opt/homebrew/etc/nginx/servers/` 下仍是双入口（8089→8099），
+  supervisor 仍在跑旧代码与旧配置。切换步骤见 `docs/nginx.single-entry.conf.example` 与两个 supervisor 模板。
+
+### 已知取舍
+
+- 主站 `/api/logout` 只清 Cookie、**不作废 token**（该 token 与 CLI / skill 的 API Token 共用，
+  网页退出不该把命令行一起踢下线）。因此手工重放旧 Cookie 仍能通过，浏览器侧 Cookie 已被清除，实际等同退出。
+- `mcp_apikeys` 表在 SQLite 后端未定义，迁移脚本在 SQLite 下对缺失表容错跳过（MySQL 正常处理）。
+
+### 验证
+
+端到端验证在临时端口与独立测试库上真实执行（主站 `127.0.0.1:18787`、水电费 `127.0.0.1:18099`，
+单入口模拟反代 `127.0.0.1:18088`）。**数据库为生产库的只读复制生成的独立 SQLite 副本，全程未写生产库
+`shoppinglog` / `utilitylog`**；未 reload / restart 线上 nginx 与 supervisor，未改生效配置。
+
+- 结果：**34 项全部通过 / 0 失败**（可复现脚本见 `docs/e2e/`，用法见 `docs/TESTING.md` §2.5）（明细见 `docs/e2e-0.7.0-report.json`）。
+- 未登录：`GET /utility/api/families` → `401`（JSON 未登录错误）；`GET /utility/` → `302`
+  `Location: /login.html?next=%2Futility%2F`，且带 `Content-Length: 0`（避免客户端挂起）；主站 `/api/me` → `401`。
+- 统一登录：`POST /api/login`（xmcioy）→ `200` + `Set-Cookie: shopping_token=...`；
+  同一 Cookie 访问主站 `/api/me` → `200 username=xmcioy id=4`，访问 `/utility/api/families` → `200`（跨 Tab 登录态生效）。
+- 迁移脚本（测试副本）：`--dry-run` → `rc=0`，`xmcioy 旧 id 1 → 新 id 4，影响 45 行`，
+  按表 `api_tokens 7 / bills_electric 20 / bills_gas 9 / bills_water 8 / families 1 / family_members 1`，
+  合计 46 行（含占位账号 `deplogin id=4` 移入保留区 `-4` 的 1 行），**未写库、未备份**；
+  真跑 → `rc=0`，备份 `backups/migrate_unified_users_20261230-111949.json`（54729 字节，7 个表/用户组合），
+  `迁移完成：1 个用户、92 行已重映射`；再跑一次 → `rc=0`，`xmcioy` 台账已登记跳过，`无需迁移`（幂等）。
+- 迁移后可见性：`bills_water` 的 `user_id` 分布由 `[(1, 8)]` 变为 `[(4, 8)]`；
+  `/utility/api/families` 由 `[]` 变为 `['浦发虹湾']`；`/utility/data.js` 由 109 字节变为 46089 字节。
+- 购物侧 CRUD：`POST /api/add` → 200（新 id）；`GET /api/items` 命中新增记录；
+  `POST /api/update` → 200 且库中 `price=33.3`；`POST /api/delete` → 200 且该行已消失。
+- 水电侧：`POST /api/bills` 新增（家庭 `浦发虹湾`、月份 `2026-12`）→ 200；`/api/bills/check` → `exists=true`；
+  同月同类型未确认覆盖 → `409 duplicate=true`；带 `confirm_overwrite + replace` → 200 且金额改为 99.9；
+  `POST /api/families` 新建家庭 → 200；家庭列表由 1 个变 2 个，`/data.js` 同时下发两个家庭及各自账单；
+  `utility.delete_bill(id=65, user='xmcioy')` → `deleted=True`，库中剩余 0 行。
+- 旧 `ul_token`：请求携带 `ul_token=deadbeef` → `401`（0.7.0 只认 `shopping_token`）；
+  登出 `302` 且同时下发 `shopping_token=; Max-Age=0`（`Path=/` 与 `Path=/utility/`）与 `ul_token=; Max-Age=0`。
+- 口令格式兼容：3 段主站格式校验通过、4 段老格式校验通过、错误口令拒绝（`True True False`）。
+
 ## 0.6.41（2026-12-14）
 
 **修：部署脚本误判「supervisor 不可用」，回退 double-fork 与 supervisord 抢 8787 端口**

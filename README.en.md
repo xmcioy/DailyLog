@@ -1,14 +1,76 @@
 # ShoppingLog
 
-**Current version: v0.6.14**
+**Current version: v0.7.0**
 
-Multi-user shopping log: what you bought, what it cost, and whether it's worth buying again.
-Web / CLI / AI-client entry points, SQLite or MySQL backend, and all recognition & scoring happens
-locally — no model API is ever called.
+One site, two tabs: **shopping log** (`/`) and **utilities** (`/utility/`). Two backends, two databases,
+one **shared user base and a single login session** — log in once with the same username and password,
+both tabs work.
 
 中文: [README.md](README.md)
 
 ![Architecture](docs/images/architecture.svg)
+
+## Repository layout (monorepo since 0.7.0)
+
+| Path | Contents |
+|---|---|
+| `scripts/` `site/` | Shopping-log backend (8787) and static pages |
+| `utility/` | The utilities subsystem, the former UtilityLog repo merged in (with its own `scripts/` `site/` `db/` `docs/`) |
+| `docs/` | Main-site docs; `docs/nginx.single-entry.conf.example` and `docs/supervisor.utilitylog.ini.example` are the single-entry templates |
+| `utility/docs/` | Utilities subsystem docs |
+
+`utility/` keeps the full UtilityLog history (`git log -- utility/` shows 40 commits), so old blame
+and release notes still work.
+
+## Single-domain entry point
+
+Only one port is exposed (8088 in the examples); nginx routes by prefix:
+
+- `/utility/` → utilities backend (8099 in the examples), prefix stripped on proxy;
+- `/api/` → shopping-log backend (8787);
+- everything else → shopping-log static files (main-site root).
+
+See [docs/nginx.single-entry.conf.example](docs/nginx.single-entry.conf.example), plus
+[docs/supervisor.shoppinglog.ini.example](docs/supervisor.shoppinglog.ini.example) and
+[docs/supervisor.utilitylog.ini.example](docs/supervisor.utilitylog.ini.example) for process supervision.
+
+## Unified users
+
+- **`shoppinglog.users` is the only user source.** The utilities backend does not join across databases
+  (its MySQL account has no access to `shoppinglog`); it calls the main site over loopback
+  (`/api/me`, `/api/auth/verify-password`) with a shared `X-Internal-Token`.
+- **The cookie is `shopping_token`** (`Path=/`) and both tabs accept it. The legacy `ul_token` is only
+  cleared on logout and is no longer accepted.
+- The utilities database keeps a `unified_users` mirror table (`id` / `username` / `display_name` /
+  `is_active` / `synced_at`), upserted by main-site id on every successful login. Existing business rows
+  are realigned by the migration script below.
+- Both password formats verify: main-site 3-part `pbkdf2_sha256$salt$hash` and legacy UtilityLog 4-part
+  `pbkdf2_sha256$iters$salt$hash`.
+
+## Migrating existing data (old UtilityLog ids → unified ids)
+
+Before 0.7.0 the utilities tables (`families`, `bills_*`, `api_tokens`, `user_settings`, ...) stored the
+**old `utilitylog.users.id`**; from 0.7.0 on they must equal the **main-site `shoppinglog.users.id`**.
+A mismatch shows up as "logged in but my families and bills are gone".
+
+```bash
+# dry run: print the mapping and affected row counts; writes nothing, backs up nothing
+python3 utility/scripts/migrate_unified_users.py --dry-run
+
+# real run: backs up to backups/migrate_unified_users_<timestamp>.json first, then migrates
+python3 utility/scripts/migrate_unified_users.py
+```
+
+- The mapping is built **by username**, never by hard-coded ids; legacy accounts with no main-site
+  counterpart are preserved untouched.
+- Idempotent: already aligned rows are skipped, and the `unified_user_migrations` ledger records every
+  mapping so the script can be re-run safely.
+- If a legacy placeholder account happens to occupy a target id, its rows move to a negative-id reserve
+  area (kept, never deleted) and the script prints the details.
+- If the main site is down, pass `--users-json <file>` with an offline user list (same shape as
+  `/api/auth/users`).
+
+Deployment and verification details: see the 0.7.0 entry in [docs/CHANGELOG.md](docs/CHANGELOG.md).
 
 ## Features
 
@@ -96,4 +158,5 @@ For MySQL set `db.engine = "mysql"` in `config.local.json`; see [docs/MYSQL.md](
 | [docs/schema.md](docs/schema.md) · [docs/schema.sql](docs/schema.sql) | Schema design & DDL |
 | [docs/MYSQL.md](docs/MYSQL.md) | MySQL deployment & migration |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | What's next |
-| [docs/nginx.shopping.conf.example](docs/nginx.shopping.conf.example) | nginx example config |
+| [docs/nginx.shopping.conf.example](docs/nginx.shopping.conf.example) | nginx example config (per-domain two-entry, up to 0.6.x) |
+| [docs/nginx.single-entry.conf.example](docs/nginx.single-entry.conf.example) | nginx example config (0.7.0 single-domain entry) |

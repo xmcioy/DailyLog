@@ -1,0 +1,182 @@
+# =============================================================================
+# ShoppingLog + UtilityLog 单入口 nginx 配置模板（0.7.0 起）
+#
+# 一个域名、一个 8088 端口、两个 Tab：
+#   /          → 购物记录（静态站 + /api/ 反代 8787）
+#   /utility/  → 水电费（整体反代 8099，保留 UtilityLog 自己的 Cookie 鉴权网关）
+#
+# 使用方法（务必先落地到临时目录 diff，确认后再由人工替换生效配置）：
+#   1) 复制本文件，把 <SITE_ROOT> 换成本机仓库绝对路径（默认 $HOME/project/ShoppingLog）
+#   2) 放到 nginx 的 servers/ 或 sites-enabled/ 目录（自行决定，本仓库不写入生效配置）
+#   3) nginx -t 通过后再 reload —— 只做人工确认后执行
+#
+# 设计要点：
+#   · /utility/ 用 ^~ 前缀而不是普通前缀：一旦被下面的 ~* \.(js|png)$ 正则命中，
+#     nginx 会跳过前缀匹配走静态 root，水电费页面的鉴权就整段失效了。
+#   · /utility/api/ 不需要单独 location：proxy_pass 带尾斜杠会把 /utility 前缀
+#     剥掉，8099 收到的仍是 /api/xxx，UtilityLog 前端写的 /utility/api/xxx 即等价。
+#   · 两个子系统共用一个 shopping_token Cookie（Path=/），nginx 只做转发，不做鉴权。
+# =============================================================================
+
+# ---- 后端 upstream（单机本地进程） ----
+upstream shoppinglog_api {
+    server 127.0.0.1:8787;
+    keepalive 16;
+}
+
+upstream utilitylog_auth {
+    server 127.0.0.1:8099;
+    keepalive 8;
+}
+
+# ---- 旧域名 301 到新入口的水电费 Tab ----
+# swutil.mhyper.online 不再单独提供服务，访问任何路径都跳到新入口 /utility/，
+# 保留路径（如 /settings.html → /utility/settings.html）方便老书签继续可用。
+server {
+    listen       8088;
+    # 注意：这里不要写 localhost —— 主入口 server 已经占了 localhost，
+    # 两个 server 同名会触发 "conflicting server name" 并且路由到哪块不确定。
+    server_name  swutil.mhyper.online utility.local;
+
+    # $scheme 让 http/https 各自保持，避免把 http 访客强制甩到 https 上
+    location /utility/ {
+        return 301 $scheme://swthing.mhyper.online$request_uri;
+    }
+    location / {
+        return 301 $scheme://swthing.mhyper.online/utility$request_uri;
+    }
+}
+
+# ---- 主入口 ----
+server {
+    listen       8088;
+    server_name  swthing.mhyper.online shopping.local;
+
+    # 绝对 URL 重定向：302/301 必须带完整 Location，否则 Safari 侧会白屏
+    absolute_redirect on;
+
+    root   <SITE_ROOT>/site;
+    index  index.html;
+
+    # 购物原图 base64 后膨胀约 1.33 倍，手机直传 3~8MB；水电费账单 PDF 上限 20MB
+    client_max_body_size 50m;
+
+    # ---- 水电费 Tab：整体反代 UtilityLog（含它自己的页面级登录跳转） ----
+    location ^~ /utility/ {
+        proxy_pass http://utilitylog_auth/;      # 尾斜杠 = 剥掉 /utility 前缀
+        proxy_http_version 1.1;
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        # UtilityLog 依赖这两个头做会话识别：Cookie 统一 shopping_token，
+        # Authorization 兼容旧 Basic Auth 客户端
+        proxy_set_header Cookie            $http_cookie;
+        proxy_set_header Authorization     $http_authorization;
+        proxy_buffering off;
+        proxy_read_timeout 120s;
+        proxy_send_timeout 120s;
+    }
+
+    # ---- 购物记录免鉴权端点（登录页 / 注册页 / 公开广场 / 版本号） ----
+    location = /api/login {
+        proxy_pass http://shoppinglog_api;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+    }
+    location = /api/register {
+        proxy_pass http://shoppinglog_api;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+    }
+    location = /api/public {
+        proxy_pass http://shoppinglog_api;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+    }
+    location = /api/public-image {
+        proxy_pass http://shoppinglog_api;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+    }
+    location = /api/version {
+        proxy_pass http://shoppinglog_api;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+    }
+    # MCP 端点自带 Bearer 鉴权，不走 Cookie，避免 MCP 客户端收到 HTML 登录页
+    location = /api/mcp {
+        proxy_pass http://shoppinglog_api;
+        proxy_set_header Host $host;
+        proxy_set_header Authorization $http_authorization;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_http_version 1.1;
+        proxy_read_timeout 300s;
+        proxy_send_timeout 300s;
+    }
+
+    # ---- 全站唯一登录入口 + 相关免登录页面 ----
+    location = /login.html {
+        root <SITE_ROOT>/site;
+        add_header Cache-Control "no-cache, must-revalidate";
+    }
+    location = /register.html {
+        root <SITE_ROOT>/site;
+        add_header Cache-Control "no-cache, must-revalidate";
+    }
+    location = /public.html {
+        root <SITE_ROOT>/site;
+        add_header Cache-Control "no-cache, must-revalidate";
+    }
+    location = /shared.js {
+        root <SITE_ROOT>/site;
+        add_header Cache-Control "no-cache, must-revalidate";
+    }
+    # 顶部双 Tab 导航（两个子系统共用这一份，UtilityLog 页面用绝对路径 /uni-nav.js 引入）
+    location = /uni-nav.js {
+        root <SITE_ROOT>/site;
+        add_header Cache-Control "no-cache, must-revalidate";
+    }
+
+    # ---- 购物后端内部鉴权端点（internal，不对外） ----
+    location = /api/auth-check {
+        internal;
+        proxy_pass http://shoppinglog_api/api/auth-check;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+    }
+
+    # ---- 购物 API：nginx 不鉴权，未登录由后端返回 401 JSON ----
+    location /api/ {
+        proxy_pass http://shoppinglog_api;
+        proxy_set_header Host $host;
+        proxy_set_header Authorization $http_authorization;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_read_timeout 300s;
+        proxy_send_timeout 300s;
+    }
+
+    # ---- 静态图片：匿名可访问（用户隔离由接口负责） ----
+    location ~* \.(png|jpe?g|gif|svg|webp|ico)$ {
+        expires 7d;
+        add_header Cache-Control "public";
+        access_log off;
+    }
+
+    # ---- 遗留全量数据文件：无页面引用且是明文，一律拒绝 ----
+    location = /data.js {
+        return 403;
+        access_log off;
+    }
+
+    # ---- 其余脚本不缓存 ----
+    location ~* \.js$ {
+        add_header Cache-Control "no-cache, must-revalidate";
+        access_log off;
+    }
+
+    # ---- 其余页面（含 index.html）：静态骨架放行；html 不缓存 ----
+    location / {
+        add_header Cache-Control "no-cache, must-revalidate";
+    }
+}

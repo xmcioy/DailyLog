@@ -52,12 +52,13 @@
 </style>
 </head>
 <body>
+<script src="/uni-nav.js" defer></script>
 <div class="wrap">
   <h1>设置</h1>
   <div class="hint" id="whoami">加载中…</div>
   <div class="nav">
-    <a href="/">← 返回看板</a>
-    <a href="/logout">退出登录</a>
+    <a href="/utility/">← 返回看板</a>
+    <a href="/utility/logout">退出登录</a>
   </div>
 
   <!-- MCP API Key -->
@@ -122,12 +123,16 @@ function showMsg(el, text, kind){
   if (kind === "ok") setTimeout(() => { el.innerHTML = ""; }, 4000);
 }
 
+// 统一入口后本站挂在 /utility/ 子路径下，接口同样带前缀（调用点仍写 /api/xxx）
+const API_BASE = "/utility";
+const LOGIN_URL = "/login.html?next=" + encodeURIComponent(location.pathname);
+
 async function api(path, opts){
-  const r = await fetch(path, Object.assign({credentials:"same-origin"}, opts||{}));
+  const r = await fetch(API_BASE + path, Object.assign({credentials:"same-origin"}, opts||{}));
   let data = null;
   try { data = await r.json(); } catch(e) { data = {ok:false, error:"响应解析失败"}; }
   if (r.status === 401){
-    location.href = "/login.html";
+    location.href = LOGIN_URL;
     throw new Error("未登录");
   }
   return {status:r.status, data};
@@ -296,8 +301,8 @@ $("btnChangePass").onclick = async () => {
       body:new URLSearchParams({old:oldP, new:newP}).toString()
     });
     if (data.ok){
-      showMsg($("passMsg"), "密码已修改，即将跳转登录页…", "ok");
-      setTimeout(() => location.href = "/login.html", 1200);
+      // 改密后统一会话已经换了新 token（后端重种 Cookie），无需再登一次
+      showMsg($("passMsg"), "密码已修改，两个 Tab 的登录态均已更新…", "ok");
     } else {
       showMsg($("passMsg"), data.error || "修改失败", "err");
     }

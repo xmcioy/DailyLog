@@ -1,29 +1,35 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""UtilityLog 站点认证网关（0.4.1 双后端版：Cookie 会话 + Bearer Token + Basic 兼容）
-监听 127.0.0.1:8099，nginx 反代全部请求到此：
-  - POST /register  注册新用户（users 表存 PBKDF2 哈希），成功即登录
-  - POST /login      校验 users 表用户名密码，种 180 天 HttpOnly Cookie，302 到 /
-  - POST /logout     清除 Cookie 与 token
+"""UtilityLog 站点认证网关（0.7.0 单入口版：统一用户体系 + 子路径 /utility/）
+
+0.7.0 起与 ShoppingLog 合并为同一站点（单域名 + 顶部双 Tab），
+**唯一用户源是 ShoppingLog 的 users 表**，本进程不再签发登录态、不再提供
+注册/登录页面；它只做两件事：向主站验证身份 + 服务 /utility/ 子路径下的业务。
+
+监听 127.0.0.1:8099，nginx 以 /utility/ 前缀反代到此：
   - POST /mcp        MCP Streamable HTTP 端点（JSON-RPC 2.0，复用 MCP 工具层），
-                     鉴权与普通 API 一致：Bearer <API Key> / Basic / Cookie。
-                     前端与 MCP 共用 nginx :8089 同一端口，域名只需转发一个端口
+                     鉴权与普通 API 一致：Bearer <API Key> / Basic / Cookie
   - GET  /data.js    按当前会话用户动态导出数据（window.UTILITY_DATA = {...}）
-  - 其它 GET         校验 Cookie / Bearer / Basic，通过则返回 site/ 静态文件，
-                     否则页面请求回 login.html、脚本请求回 401
+  - GET  /api/...    业务 API（未登录 401，前端据此跳统一登录页）
+  - 其它 GET         site/ 静态文件；未登录时页面 302 到 ShoppingLog /login.html，
+                     静态资源（js/css/图片）回 401 以免把登录页塞进 <img>
+
+认证通道（三条，全部指向统一 users 表）
+  - Cookie：``shopping_token``（主站签发，Path=/ 所以 /utility/ 自动带上）；
+            兼容读取旧 ``ul_token``，登录态本身由主站 /api/me 校验
+  - Bearer：本库 mcp_apikeys / api_tokens 的长期 Key（scope=api）
+  - Basic ：委托主站 /api/auth/verify-password 校验（回环 + 共享密钥）
 
 凭据说明：
-  - 登录/注册基于 users 表（password_hash，PBKDF2-SHA256）
-  - 仓库内不含任何真实密码；本地 auth_config.json 仅用于 0.2 迁移脚本创建初始用户
+  - 仓库内不含任何真实密码；共享密钥走本地 auth_config.json / 环境变量
   - 后端：SQLite 默认 / MySQL 可选（UL_BACKEND + 运行目录 db_config.json）
   - 路径：静态模板取自源码 site/（随仓库），运行时数据（data/、db、日志、配置）位于
     运行目录 APP_DIR（UL_APP_DIR 优先 → UL_ROOT → 仓库根）
-会话/API token 持久化于 api_tokens 表（绑定 user_id）
+会话 token 持久化于 api_tokens 表（绑定 user_id）；user_id 已与统一 users.id 对齐
 """
 import base64
 import email.parser
 import email.policy
-import hashlib
 import json
 import os
 import re
@@ -45,15 +51,29 @@ DB_PATH = os.environ.get("UL_DB", str(APP_DIR / "data" / "utility.db"))
 ROOT = Path(__file__).resolve().parent / "site"   # 源码静态模板（随仓库）
 SCRIPTS = str(Path(__file__).resolve().parent / "scripts")
 sys.path.insert(0, SCRIPTS)  # 幂等
-from utility import __version__, dump_json, user_id_by_name  # noqa: E402
+from utility import __version__, dump_json  # noqa: E402
 import mcp_server  # noqa: E402  （MCP 工具层：/mcp 端点复用其 handle() 与工具声明）
 import bill_parser  # noqa: E402  （0.5.0 账单上传识别）
+import unified_auth  # noqa: E402  （0.7.0 统一用户体系桥接：向 ShoppingLog 校验身份）
 
-COOKIE_NAME = "ul_token"
+# 会话 Cookie：主站签发、两站共用。Path=/ 保证 /utility/ 请求自动携带。
+COOKIE_NAME = "shopping_token"
+# 兼容旧站遗留的独立 Cookie：只读不写，读取后由主站校验其 token 是否仍有效
+LEGACY_COOKIE_NAMES = ("ul_token",)
 COOKIE_MAX_AGE = 15552000  # 180 天
 SESSION_LIFE = 180 * 24 * 3600
 
+# 本站对外暴露的路径前缀（nginx：/utility/ → 127.0.0.1:8099/）。
+# 进程内的重定向目标必须带上它，否则浏览器会被送到主站的根路径。
+PUBLIC_PREFIX = (os.environ.get("UL_PUBLIC_PREFIX") or "/utility").rstrip("/")
+
 _lock = threading.Lock()
+
+
+def public_path(path=""):
+    """把进程内路径（如 /settings.html）转成浏览器可见的 /utility/... 路径。"""
+    p = "/" + str(path or "").lstrip("/")
+    return PUBLIC_PREFIX + p if p != "/" else PUBLIC_PREFIX + "/"
 
 
 def get_conn():
@@ -63,7 +83,12 @@ def get_conn():
 # ---------------- 建表（auth 相关，按后端方言） ----------------
 
 def ensure_auth_tables():
-    """确保 users / api_tokens / user_settings 存在（启动时调用）"""
+    """确保 api_tokens / user_settings / mcp_apikeys / unified_users 存在（启动时调用）
+
+    注意：本地 ``users`` 表自 0.7.0 起**不再是认证源**（认证统一走 ShoppingLog）。
+    这里仍保留它的 DDL，只是为了让老库升级时表结构一致、历史数据可查；
+    新登录不会往里写任何数据。
+    """
     conn = get_conn()
     try:
         if db_backend.get_backend() == "mysql":
@@ -150,57 +175,18 @@ def ensure_auth_tables():
         conn.commit()
     finally:
         conn.close()
+    # 0.7.0：统一身份映射表（与上面的方言 DDL 分开建，走统一封装）
+    try:
+        unified_auth.ensure_mapping_table()
+    except Exception as e:
+        print(f"[auth] 建 unified_users 失败: {e}", file=sys.stderr, flush=True)
 
 
 # ---------------- 用户与 Token 存取 ----------------
-
-def db_user_by_name(username):
-    conn = get_conn()
-    try:
-        return conn.execute("SELECT * FROM users WHERE username=?", (username,)).fetchone()
-    finally:
-        conn.close()
-
-
-def db_user_by_id(uid):
-    conn = get_conn()
-    try:
-        return conn.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
-    finally:
-        conn.close()
-
-
-def hash_password(password: str) -> str:
-    salt = secrets.token_bytes(16)
-    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 120000)
-    return f"pbkdf2_sha256$120000${salt.hex()}${digest.hex()}"
-
-
-def verify_password(password: str, stored: str) -> bool:
-    try:
-        algo, iters, salt_hex, hash_hex = stored.split("$")
-        if algo != "pbkdf2_sha256":
-            return False
-        digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"),
-                                     bytes.fromhex(salt_hex), int(iters))
-        return secrets.compare_digest(digest.hex(), hash_hex)
-    except Exception:
-        return False
-
-
-def create_user(username, password, display_name=None):
-    if db_user_by_name(username) is not None:
-        return False, "用户名已存在"
-    if not password or len(password) < 4:
-        return False, "密码至少 4 位"
-    conn = get_conn()
-    try:
-        conn.execute("INSERT INTO users(username, password_hash, display_name) VALUES (?,?,?)",
-                     (username, hash_password(password), display_name or username))
-        conn.commit()
-        return True, ""
-    finally:
-        conn.close()
+# 0.7.0 起用户表只有一份（shoppinglog.users）。本进程不再持有 password_hash，
+# 也不再提供 hash_password / verify_password / create_user —— 保留一份「本地校验」
+# 只会诱导后来者写出「在 utilitylog 库改密码」这种改了却不生效的代码。
+# 需要用户信息一律用 unified_auth.unified_user_by_id / _by_name / list_unified_users。
 
 
 def issue_token(user_id, scope="session"):
@@ -360,79 +346,64 @@ def delete_mcp_key(user_id, key_id):
     return True, "已删除"
 
 
-def change_password(user_id, old_password, new_password):
-    """修改密码。校验旧密码，成功后吊销该用户全部 session（强制重新登录）。
+def change_password(username, old_password, new_password):
+    """修改密码（0.7.0：统一用户体系）。
 
-    返回 (ok, message)。
+    密码的唯一权威副本在 ShoppingLog users 表，因此这里只做转发：本地改一个
+    没人读的字段等于假成功。返回 (ok, message, new_token)；
+    new_token 非空时由调用方用统一 Cookie 重新种下（主站改密会轮换 token）。
     """
-    if not new_password or len(new_password) < 6:
-        return False, "新密码至少 6 位"
-    conn = get_conn()
-    try:
-        row = conn.execute(
-            "SELECT password_hash FROM users WHERE id=?", (user_id,)).fetchone()
-        if row is None:
-            return False, "用户不存在"
-        if not verify_password(old_password, row["password_hash"]):
-            return False, "原密码不正确"
-        if verify_password(new_password, row["password_hash"]):
-            return False, "新密码不能与原密码相同"
-    finally:
-        conn.close()
-
-    new_hash = hash_password(new_password)
-    with _lock:
-        conn = get_conn()
-        conn.execute("UPDATE users SET password_hash=? WHERE id=?", (new_hash, user_id))
-        # 改密后所有会话失效，避免旧会话被继续使用
-        conn.execute("DELETE FROM api_tokens WHERE user_id=? AND scope<>?",
-                     (user_id, API_SCOPE))
-        conn.commit()
-        conn.close()
-    return True, "密码已修改，请重新登录"
+    return unified_auth.change_password(username, old_password, new_password)
 
 
 def token_user(token, scopes=None):
     """token -> (user_id, username)；无效 / 停用 / scope 不符返回 None
 
     scopes=None 表示不限制 scope（仅供内部确认 token 是否存在时使用）；
-    网页 Cookie 只接受 scope='session'，API / MCP 的 Bearer 接受
-    scope='api' 与 'session'。
+    网页 Cookie 只接受 scope='session'，API / MCP 的 Bearer 接受 scope='api'。
 
-    0.5.2 之前这里完全不校验 scope —— `api_tokens.scope` 全仓库只有写入、
-    没有读取，长期 API Key 与网页会话完全等价（误导性设计）。
+    0.7.0：``api_tokens.user_id`` / ``mcp_apikeys.user_id`` 已与统一 users.id
+    对齐（迁移脚本负责历史数据），因此这里 JOIN 的是本地 ``unified_users``
+    映射表；映射表缺这一行时回退查历史 ``users`` 表（迁移前的老库）。
     """
     if not token:
         return None
     conn = get_conn()
     try:
-        sql = ("SELECT t.user_id, u.username FROM api_tokens t JOIN users u ON t.user_id=u.id "
-               "WHERE t.token=? AND u.is_active=1 "
-               "AND (t.expires_at IS NULL OR t.expires_at > ?)")
+        scope_clause = ""
         args = [token, _now_str()]
         if scopes:
-            sql += " AND t.scope IN (%s)" % ",".join("?" * len(scopes))
+            scope_clause = " AND t.scope IN (%s)" % ",".join("?" * len(scopes))
             args += list(scopes)
-        # u.is_active=1：账号停用后，已签发的 token 立即失效
-        row = conn.execute(sql, tuple(args)).fetchone()
+        row = conn.execute(
+            "SELECT t.user_id FROM api_tokens t WHERE t.token=? "
+            "AND (t.expires_at IS NULL OR t.expires_at > ?)" + scope_clause,
+            tuple(args)).fetchone()
         if row is not None:
+            user = unified_auth.unified_user_by_id(row["user_id"])
+            # 账号停用后，已签发的 token 立即失效
+            if not user or not int(user.get("is_active") or 0):
+                return None
             conn.execute("UPDATE api_tokens SET last_used=? WHERE token=?", (_now_str(), token))
             conn.commit()
-            return row["user_id"], row["username"]
+            return int(user["id"]), user["username"]
         # 回退：mcp_apikeys 表（UUID4 格式的长期 MCP apikey，独立于 api_tokens，
         # 服务重启 / 换库后仍持久；仅 Bearer 的 api 通道放行，网页 session 不放行）
         if scopes is None or "api" in scopes:
             mrow = conn.execute(
-                "SELECT k.user_id, u.username FROM mcp_apikeys k JOIN users u ON k.user_id=u.id "
-                "WHERE k.api_key=? AND k.is_active=1 AND u.is_active=1", (token,)).fetchone()
+                "SELECT user_id FROM mcp_apikeys WHERE api_key=? AND is_active=1",
+                (token,)).fetchone()
             if mrow is not None:
-                conn.execute("UPDATE mcp_apikeys SET last_used=? WHERE api_key=?",
-                             (_now_str(), token))
-                conn.commit()
-                return mrow["user_id"], mrow["username"]
+                user = unified_auth.unified_user_by_id(mrow["user_id"])
+                if user and int(user.get("is_active") or 0):
+                    conn.execute("UPDATE mcp_apikeys SET last_used=? WHERE api_key=?",
+                                 (_now_str(), token))
+                    conn.commit()
+                    return int(user["id"]), user["username"]
         return None
     finally:
         conn.close()
+
 
 
 # ---------------- 鉴权 ----------------
@@ -454,12 +425,32 @@ ERR_INVALID_APIKEY = (
 
 
 def auth_from_cookie(headers):
+    """Cookie 通道：优先统一 ``shopping_token``，其次兼容旧 ``ul_token``。
+
+    统一后 Cookie 由主站签发/校验，因此会话 token 必须先交给 ShoppingLog
+    ``/api/me`` 验一遍（走 unified_auth 的 60s 缓存）；本地 api_tokens 表只保留
+    scope='api' 的长期 Key 与历史遗留会话，把「谁说我登录了」的唯一裁判权交给主站。
+    """
     cookie = headers.get("Cookie", "")
+    vals = {}
     for part in cookie.split(";"):
         part = part.strip()
-        if part.startswith(COOKIE_NAME + "="):
-            # Cookie 只认会话 token：API Key 不该被当成网页会话用
-            return token_user(part[len(COOKIE_NAME) + 1:], SESSION_SCOPES)
+        if "=" not in part:
+            continue
+        k, v = part.split("=", 1)
+        vals[k.strip()] = v.strip()
+    candidates = [vals.get(COOKIE_NAME, "")]
+    candidates += [vals.get(n, "") for n in LEGACY_COOKIE_NAMES]
+    for token in candidates:
+        if not token:
+            continue
+        user = unified_auth.verify_session(token)
+        if user and int(user.get("is_active") or 0):
+            return int(user["id"]), user["username"]
+        # 回退：本地历史会话 token（0.7.0 之前签发、尚未被主站接管的老会话）
+        hit = token_user(token, SESSION_SCOPES)
+        if hit:
+            return hit
     return None
 
 
@@ -471,6 +462,7 @@ def auth_from_bearer(headers):
 
 
 def auth_from_basic(headers):
+    """Basic 通道：用户名密码交给 ShoppingLog 校验（本进程无密码副本）。"""
     auth = headers.get("Authorization", "")
     if not auth.startswith("Basic "):
         return None
@@ -479,11 +471,12 @@ def auth_from_basic(headers):
         u, p = raw.split(":", 1)
     except Exception:
         return None
-    row = db_user_by_name(u)
-    # is_active：停用账号不得通过 Basic 通道登录
-    if row is None or not row["is_active"] or not verify_password(p, row["password_hash"]):
+    user = unified_auth.verify_password(u, p)
+    # is_active：停用账号不得通过 Basic 通道登录（verify_password 内部已判一次，
+    # 这里再判一次是为了防「通道被替换成只查用户名」这类未来改动）
+    if not user or not int(user.get("is_active") or 0):
         return None
-    return row["id"], row["username"]
+    return int(user["id"]), user["username"]
 
 
 def current_user(headers):
@@ -507,33 +500,31 @@ def unauth_error(headers):
 
 # ---------------- 页面与静态服务 ----------------
 
-def send_login_page(handler):
-    """渲染登录页。错误提示由页面 JS 读 query string 自行渲染。
+def send_login_page(handler, next_path=None):
+    """未登录页面请求 → 302 到统一登录页（ShoppingLog 的 /login.html?next=...）。
 
-    早期版本这里有个 `body.replace(b"__ERR__", err)` 的分支，而 login.html 里
-    根本没有 `__ERR__` 占位符（用的是 JS 读 `?err=`）—— 属于永不生效的死代码，
-    已删除（0.5.2）。
+    0.7.0 起本站**没有**自己的登录页：一个站点一套账号，登录入口只保留一个，
+    否则用户会遇到「在 A 页登录、到 B 页又要再登一次」的割裂。
+    这里用 302 而不是渲染表单，是为了让地址栏停在登录页、登录后能回到原位置。
     """
-    html = ROOT / "login.html"
-    if html.exists():
-        body = html.read_bytes()
-    else:
-        body = b"<html><body>Login required</body></html>"
-    handler.send_response(200)
-    handler.send_header("Content-Type", "text/html; charset=utf-8")
-    handler.send_header("Content-Length", str(len(body)))
+    target = unified_auth.unified_login_url(next_path or handler.path or "/utility/")
+    handler.send_response(302)
+    handler.send_header("Location", target)
+    handler.send_header("Content-Type", "text/plain; charset=utf-8")
+    # 302 必须显式给 Content-Length（哪怕是 0）：缺这个头时部分客户端会一直等
+    # body 直到超时，表现为「页面卡住不跳转」。
+    handler.send_header("Content-Length", "0")
     handler.send_header("Cache-Control", "no-store")
     handler.end_headers()
-    handler.wfile.write(body)
 
 
 def send_data_js(handler, uid, username):
     data = dump_json(username)
-    row = db_user_by_id(uid)
+    row = unified_auth.unified_user_by_id(uid)
     data["user"] = {
         "id": uid,
         "username": username,
-        "display_name": row["display_name"] if row else username,
+        "display_name": (row or {}).get("display_name") or username,
     }
     js = "window.UTILITY_DATA = " + json.dumps(data, ensure_ascii=False, separators=(",", ":")) + ";"
     body = js.encode("utf-8")
@@ -628,8 +619,18 @@ def serve_static(handler, path):
 
 
 def set_session_cookie(handler, token):
+    """写统一会话 Cookie（名字与主站一致，Path=/ 使两个 Tab 共用一份登录态）。"""
     handler.send_header("Set-Cookie",
                         f"{COOKIE_NAME}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={COOKIE_MAX_AGE}")
+
+
+def clear_session_cookie_headers():
+    """过期统一 Cookie 的 Set-Cookie 头（同时清掉历史 ul_token，避免残留生效）。"""
+    out = [f"{COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0",
+           f"{COOKIE_NAME}=; Path={PUBLIC_PREFIX}/; HttpOnly; SameSite=Lax; Max-Age=0"]
+    for n in LEGACY_COOKIE_NAMES:
+        out.append(f"{n}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0")
+    return out
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -662,6 +663,29 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(302)
         self.send_header("Location", location)
         self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def _handle_logout(self):
+        """退出登录：删本地会话记录 + 清统一 Cookie，回统一登录页。
+
+        主站 users.token 无法由本站直接改（不是一个库），但它在下一次
+        /api/me 校验时仍是有效的 —— 所以这里至少要保证：
+        ① 本地 api_tokens 里的历史会话被删除；② 浏览器 Cookie 被清掉。
+        用户下次访问任何页面都会被网关判定未登录，效果等同退出。
+        """
+        cookie = self.headers.get("Cookie", "")
+        for part in cookie.split(";"):
+            part = part.strip()
+            if "=" not in part:
+                continue
+            k, v = part.split("=", 1)
+            if k.strip() == COOKIE_NAME or k.strip() in LEGACY_COOKIE_NAMES:
+                revoke_token(v.strip())
+        self.send_response(302)
+        self.send_header("Location", unified_auth.unified_login_url("/utility/"))
+        self.send_header("Content-Length", "0")
+        for h in clear_session_cookie_headers():
+            self.send_header("Set-Cookie", h)
         self.end_headers()
 
     def do_POST(self):
@@ -706,53 +730,20 @@ class Handler(BaseHTTPRequestHandler):
             self._handle_api_post(path, user[0], user[1])
             return
 
-        if path not in ("/login", "/logout", "/register"):
+        if path not in ("/logout", "/login", "/register"):
             self.send_error(404)
             return
-        form = self._read_form()
 
-        if path == "/login":
-            u = (form.get("user") or [""])[0]
-            p = (form.get("pass") or [""])[0]
-            row = db_user_by_name(u)
-            if row is not None and row["is_active"] and verify_password(p, row["password_hash"]):
-                token = issue_token(row["id"])
-                self.send_response(302)
-                self.send_header("Location", "/")
-                self.send_header("Content-Length", "0")
-                set_session_cookie(self, token)
-                self.end_headers()
-            else:
-                self._redirect("/login.html?err=1")
+        # 0.7.0：本站不再有独立登录/注册。旧的 /login、/register 只保留一个
+        # 「指路」动作（302 到统一登录页），避免浏览器书签/旧页面表单提交后
+        # 拿到 404 或 200 空页那种莫名行为。
+        if path in ("/login", "/register"):
+            self._redirect(unified_auth.unified_login_url("/utility/"))
+            return
 
-        elif path == "/register":
-            u = (form.get("user") or [""])[0].strip()
-            p = (form.get("pass") or [""])[0]
-            dn = (form.get("display_name") or [""])[0].strip() or None
-            ok, msg = create_user(u, p, dn)
-            if ok:
-                row = db_user_by_name(u)
-                token = issue_token(row["id"])
-                self.send_response(302)
-                self.send_header("Location", "/")
-                self.send_header("Content-Length", "0")
-                set_session_cookie(self, token)
-                self.end_headers()
-            else:
-                self._redirect("/login.html?err=2&msg=" + urllib.parse.quote(msg))
-
-        else:  # /logout
-            cookie = self.headers.get("Cookie", "")
-            for part in cookie.split(";"):
-                part = part.strip()
-                if part.startswith(COOKIE_NAME + "="):
-                    revoke_token(part[len(COOKIE_NAME) + 1:])
-            self.send_response(302)
-            self.send_header("Location", "/login.html")
-            self.send_header("Content-Length", "0")
-            self.send_header("Set-Cookie",
-                             f"{COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0")
-            self.end_headers()
+        # /logout：清掉统一 Cookie 与会话（主站与本站共用购物车会话名）
+        self._handle_logout()
+        return
 
     # ---------------- 用户管理 / 家庭共享 API ----------------
     # 全部要求已登录（Cookie / Bearer / Basic 任一通道）。
@@ -856,15 +847,11 @@ class Handler(BaseHTTPRequestHandler):
         import utility as U
 
         if path == "/api/me":
-            conn = get_conn()
-            try:
-                row = conn.execute(
-                    "SELECT id, username, display_name, created_at FROM users WHERE id=?",
-                    (uid,)).fetchone()
-            finally:
-                conn.close()
-            self._json({"ok": True, "user": dict(row) if row else {"id": uid,
-                                                                  "username": username}})
+            row = unified_auth.unified_user_by_id(uid)
+            user = ({"id": int(row["id"]), "username": row["username"],
+                     "display_name": row.get("display_name") or row["username"]}
+                    if row else {"id": uid, "username": username})
+            self._json({"ok": True, "user": user})
             return
 
         if path == "/api/tokens":
@@ -911,16 +898,14 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/users":
-            # 供共享时选择目标用户；只暴露用户名，不含任何凭据
-            conn = get_conn()
-            try:
-                rows = conn.execute(
-                    "SELECT username, display_name FROM users WHERE is_active=1 ORDER BY id"
-                ).fetchall()
-            finally:
-                conn.close()
+            # 供共享时选择目标用户；只暴露用户名，不含任何凭据。
+            # 0.7.0：用户清单来自统一身份映射表（shoppinglog.users 的镜像），
+            # 本地历史 users 表只在映射表还没同步到时兜底。
+            rows = unified_auth.list_unified_users(exclude_id=uid, active_only=True)
             self._json({"ok": True,
-                        "users": [dict(r) for r in rows if r["username"] != username]})
+                        "users": [{"username": r["username"],
+                                   "display_name": r.get("display_name") or r["username"]}
+                                  for r in rows]})
             return
 
         self._json_err("未知接口", 404)
@@ -1185,18 +1170,23 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/password":
-            ok, msg = change_password(uid, field("old"), field("new"))
+            # 0.7.0：改密转发给 ShoppingLog（唯一认证源）。成功后主站会轮换会话
+            # token，这里用新 token 重新种统一 Cookie，用户改完密码不必再登一次；
+            # 拿不到新 token（例如主站不可达）时退化为清 Cookie 强制重登。
+            ok, msg, new_token = change_password(username, field("old"), field("new"))
             if not ok:
                 self._json_err(msg, 400)
                 return
-            # 会话已全部失效，清掉当前 Cookie
             body = json.dumps({"ok": True, "message": msg},
                               ensure_ascii=False).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
-            self.send_header("Set-Cookie",
-                             f"{COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0")
+            if new_token:
+                set_session_cookie(self, new_token)
+            else:
+                self.send_header("Set-Cookie",
+                                 f"{COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0")
             self.end_headers()
             self.wfile.write(body)
             return
@@ -1244,8 +1234,12 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
-        if path in ("/login", "/logout", "/register"):
-            self.send_error(404)
+        if path in ("/login", "/login.html", "/register", "/register.html"):
+            # 统一入口后本站没有独立登录/注册页：一律指到 ShoppingLog 的 /login.html
+            self._redirect(unified_auth.unified_login_url("/utility/"))
+            return
+        if path in ("/logout", "/logout.html"):
+            self._handle_logout()
             return
         user = current_user(self.headers)
         if user:
@@ -1268,9 +1262,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
         else:
-            # 登录页的错误提示由页面 JS 读 query string 渲染，服务端无需再算一遍
-            # （早期版本在服务端拼 err 文本再替换占位符，而占位符并不存在，属死代码）
-            send_login_page(self)
+            # 0.7.0：不再有本站登录页，302 到统一登录页（带 next 回跳）
+            send_login_page(self, public_path(path))
 
 
 class UtilityHTTPServer(ThreadingHTTPServer):

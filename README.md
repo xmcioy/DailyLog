@@ -1,13 +1,66 @@
 # ShoppingLog
 
-**当前版本：v0.6.14**
+**当前版本：v0.7.0**
 
-多用户购物记录服务：记下每一次买的东西、花多少钱、值不值得回购。网页 / 命令行 / AI 客户端三种入口，
-SQLite / MySQL 双后端，识别与评分全部在本地完成，不上任何模型 API。
+一个站点、两个大 Tab：**购物记录**（`/`）与**水电费**（`/utility/`）。两个后端进程、两套库，
+共用**同一套用户体系与同一个登录态** —— 同一个用户名密码登录一次，两个 Tab 都通。
 
 English: [README.en.md](README.en.md)
 
 ![部署结构](docs/images/architecture.svg)
+
+## 仓库结构（0.7.0 起为 monorepo）
+
+| 路径 | 内容 |
+|---|---|
+| `scripts/` `site/` | 购物记录后端（8787）与静态页面 |
+| `utility/` | 水电费子系统，原 UtilityLog 全量迁入（含自己的 `scripts/` `site/` `db/` `docs/`） |
+| `docs/` | 主站文档；`docs/nginx.single-entry.conf.example`、`docs/supervisor.utilitylog.ini.example` 为单入口部署模板 |
+| `utility/docs/` | 水电费子系统文档 |
+
+`utility/` 保留着原 UtilityLog 的完整提交历史（`git log -- utility/` 可见 40 次提交），
+所以老仓库的 blame 与 release notes 都还能查。
+
+## 单域名单入口
+
+对外只暴露一个端口（示例 8088），由 nginx 按前缀分流：
+
+- `/utility/` → 水电费后端（示例 8099），反代时剥掉 `/utility` 前缀；
+- `/api/` → 购物记录后端（示例 8787）；
+- 其余 → 购物记录静态页（主站 root）。
+
+配置见 [docs/nginx.single-entry.conf.example](docs/nginx.single-entry.conf.example)，
+进程托管见 [docs/supervisor.shoppinglog.ini.example](docs/supervisor.shoppinglog.ini.example) 与
+[docs/supervisor.utilitylog.ini.example](docs/supervisor.utilitylog.ini.example)。
+
+## 统一用户体系
+
+- **唯一用户源是 `shoppinglog.users`**。水电费后端不跨库 JOIN（它用的 `ul_app` 账号没有 `shoppinglog` 权限），
+  需要校验时向主站发本机回环请求（`/api/me`、`/api/auth/verify-password`），靠 `X-Internal-Token` 互认。
+- **Cookie 统一为 `shopping_token`**（`Path=/`），水电费页面与 API 都认它；历史上的 `ul_token` 只在登出时被清除，不再被接受。
+- 水电费库保留 `unified_users` 镜像表（`id` / `username` / `display_name` / `is_active` / `synced_at`），
+  登录成功后按主站 id 幂等 upsert；存量业务表靠迁移脚本对齐，见下节。
+- 密码格式双向兼容：主站 3 段 `pbkdf2_sha256$salt$hash`，老 UtilityLog 4 段 `pbkdf2_sha256$iters$salt$hash`。
+
+## 存量数据迁移（旧 UtilityLog → 统一用户 id）
+
+0.6.x 及以前，UtilityLog 的 `families` / `bills_*` / `api_tokens` / `user_settings` 等表记的是
+**旧 `utilitylog.users.id`**；0.7.0 起必须等于**主站 `shoppinglog.users.id`**。两者对不上会导致"登录成功但看不到自己的家庭和账单"。
+
+```bash
+# 预演：只打印映射明细与影响行数，不写库、不备份
+python3 utility/scripts/migrate_unified_users.py --dry-run
+
+# 真跑：先自动备份到运行目录 backups/migrate_unified_users_<时间戳>.json，再迁移
+python3 utility/scripts/migrate_unified_users.py
+```
+
+- 映射**按 username 建立**，不硬编码 id；主站没有同名用户的历史账号原样保留、不动数据。
+- 幂等：已对齐的数据不会重复处理，台账表 `unified_user_migrations` 记录每次映射，可以反复执行。
+- 若某个历史占位账号正好占用了目标 id，它的数据会被挪到负 id 保留区（只保留不删），脚本会打印明细。
+- 主站起不来时可用 `--users-json <文件>` 喂离线用户清单（格式同 `/api/auth/users`）。
+
+部署与验证细节见 [docs/CHANGELOG.md](docs/CHANGELOG.md) 的 0.7.0 条目。
 
 ## 功能
 
@@ -88,5 +141,7 @@ bash scripts/install-service.sh --uninstall # 不再自启
 | [docs/schema.md](docs/schema.md) · [docs/schema.sql](docs/schema.sql) | 表结构设计与建表语句 |
 | [docs/MYSQL.md](docs/MYSQL.md) | MySQL 部署与迁移 |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | 后续计划 |
-| [docs/nginx.shopping.conf.example](docs/nginx.shopping.conf.example) | nginx 配置示例 |
-|[docs/supervisor.shoppinglog.ini.example](docs/supervisor.shoppinglog.ini.example) | supervisord 服务配置模板 |
+| [docs/nginx.shopping.conf.example](docs/nginx.shopping.conf.example) | nginx 配置示例（分域名双入口，0.6.x 及以前） |
+| [docs/nginx.single-entry.conf.example](docs/nginx.single-entry.conf.example) | nginx 配置示例（0.7.0 单域名单入口） |
+| [docs/supervisor.shoppinglog.ini.example](docs/supervisor.shoppinglog.ini.example) | supervisord 服务配置模板（购物记录） |
+| [docs/supervisor.utilitylog.ini.example](docs/supervisor.utilitylog.ini.example) | supervisord 服务配置模板（水电费） |

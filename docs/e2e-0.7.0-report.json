@@ -1,0 +1,280 @@
+{
+  "generated_at": "2026-12-30 11:19:50",
+  "host": "127.0.0.1:18088",
+  "total": 34,
+  "passed": 34,
+  "results": [
+    {
+      "step": "P0",
+      "name": "测试副本口令就绪",
+      "expect": "xmcioy 在测试副本中可用已知测试口令登录（3 段 PBKDF2 格式）",
+      "actual": "已重置为测试口令，哈希段数=3",
+      "pass": true,
+      "note": "生产哈希不可逆；只改 SQLite 副本，生产库未变"
+    },
+    {
+      "step": "A1",
+      "name": "未登录访问 /utility/api/families",
+      "expect": "401 JSON",
+      "actual": "401 {\"ok\": false, \"error\": \"未登录：请先登录，或携带 Authorization: Bear",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "step": "A2",
+      "name": "未登录访问 /utility/ 页面",
+      "expect": "302 且 Location 指向统一登录页",
+      "actual": "302 Location=/login.html?next=%2Futility%2F",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "step": "A3",
+      "name": "未登录访问主站 /api/me",
+      "expect": "401",
+      "actual": "401",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "step": "B1",
+      "name": "统一账号 xmcioy 登录 /api/login",
+      "expect": "200 且下发 shopping_token Cookie",
+      "actual": "200 cookie=shopping_token 已下发",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "step": "B2",
+      "name": "带 Cookie 访问主站 /api/me",
+      "expect": "200 且 username=xmcioy",
+      "actual": "200 username=xmcioy id=4",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "step": "B3",
+      "name": "同一 Cookie 访问 /utility/api/families",
+      "expect": "200（跨站登录态生效）",
+      "actual": "200 families=0",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "step": "C1",
+      "name": "迁移前 /utility/data.js（历史账单可见性）",
+      "expect": "200；此时业务 user_id 仍为旧 id，历史账单对统一 id 不可见",
+      "actual": "200 字节=109",
+      "pass": true,
+      "note": "预期历史数据仍挂在旧 id 上，需迁移后可见"
+    },
+    {
+      "step": "D1",
+      "name": "迁移脚本 --dry-run",
+      "expect": "退出码 0，打印映射明细与影响行数，不写库",
+      "actual": "rc=0；[结论] dry-run：计划影响 46 行，未写库、未备份",
+      "pass": true,
+      "note": "输出见 e2e-artifacts/migrate-dry-run.txt"
+    },
+    {
+      "step": "D2",
+      "name": "dry-run 不落备份",
+      "expect": "backups/ 无新增文件",
+      "actual": "dry-run 前 2 个，之后 2 个，新增 0 个",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "step": "E1",
+      "name": "迁移脚本真实执行",
+      "expect": "退出码 0，输出映射明细与影响行数",
+      "actual": "rc=0；[结论] 迁移完成：1 个用户、92 行已重映射，1 个统一用户写入 unified_users 镜像表",
+      "pass": true,
+      "note": "输出见 e2e-artifacts/migrate-apply.txt"
+    },
+    {
+      "step": "E2",
+      "name": "执行前自动备份",
+      "expect": "backups/ 下生成带时间戳的 JSON 快照",
+      "actual": "migrate_unified_users_20261230-111949.json (54729 字节)",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "step": "E3",
+      "name": "备份内容完整性",
+      "expect": "含 meta + 计划 + 受影响行快照（不落密码类数据）",
+      "actual": "表组=7 计划项=7",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "step": "E4",
+      "name": "幂等重复执行",
+      "expect": "第二次执行无迁移动作（台账已登记/已对齐）",
+      "actual": "rc=0；[结论] 无需迁移：历史数据 user_id 已与统一用户体系对齐",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "step": "F0",
+      "name": "业务表 user_id 已对齐统一 id",
+      "expect": "原 user_id=1 的水费账单已落到 4",
+      "actual": "bills_water 分布=[(4, 8)]",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "step": "F1",
+      "name": "迁移后 /utility/api/families",
+      "expect": "200 且能看到历史家庭（>0）",
+      "actual": "200 families=['浦发虹湾']",
+      "pass": true,
+      "note": "迁移前为空 → 迁移后可见，证明重映射生效"
+    },
+    {
+      "step": "F2",
+      "name": "迁移后 /utility/data.js",
+      "expect": "200 且包含历史账单数据",
+      "actual": "200 字节=46089",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "step": "G1",
+      "name": "购物：新增记录 POST /api/add",
+      "expect": "200 且返回新 id",
+      "actual": "200 id=96",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "step": "G2",
+      "name": "购物：列表可见 GET /api/items",
+      "expect": "200 且含新增记录",
+      "actual": "200 命中=1 名称=E2E测试商品-1798600789",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "step": "G3",
+      "name": "购物：修改记录 POST /api/update",
+      "expect": "200",
+      "actual": "200",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "step": "G4",
+      "name": "购物：修改已落库",
+      "expect": "items.price=33.3",
+      "actual": "price=33.3",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "step": "G5",
+      "name": "购物：删除记录 POST /api/delete",
+      "expect": "200 且库中已无该行",
+      "actual": "200 剩余行=0",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "step": "H1",
+      "name": "水电：新增水费账单 POST /utility/api/bills",
+      "expect": "200 保存成功",
+      "actual": "200 {\"ok\": true, \"message\": \"已保存\", \"bill\": {\"saved\": true, \"id\": 65, \"family\": \"浦发虹湾\", \"month\": \"2026-12\", \"ty",
+      "pass": true,
+      "note": "家庭=浦发虹湾 月份=2026-12"
+    },
+    {
+      "step": "H2",
+      "name": "水电：重复探测 POST /api/bills/check",
+      "expect": "exists=true（新增已入库）",
+      "actual": "200 exists=True",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "step": "H3",
+      "name": "水电：同月同类型未确认覆盖",
+      "expect": "409 且提示重复",
+      "actual": "409 duplicate=True",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "step": "H4",
+      "name": "水电：确认覆盖保存",
+      "expect": "200 且金额改为 99.9",
+      "actual": "200 amount=99.9",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "step": "H5",
+      "name": "水电：新建家庭 POST /api/families",
+      "expect": "200 家庭创建成功",
+      "actual": "200 family=E2E家庭-789",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "step": "H6",
+      "name": "家庭切换：家庭列表",
+      "expect": "200 且家庭数 +1",
+      "actual": "200 families=['浦发虹湾', 'E2E家庭-789']",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "step": "H7",
+      "name": "家庭切换：/data.js 同时下发两家庭与各自账单",
+      "expect": "200 且含 E2E家庭-789",
+      "actual": "200 含新家庭=True",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "step": "H8",
+      "name": "水电：删除账单（utility.delete_bill 通道）",
+      "expect": "库中该条账单消失",
+      "actual": "rc=0 deleted=True 剩余=0 err=",
+      "pass": true,
+      "note": "bill_id=65"
+    },
+    {
+      "step": "I1",
+      "name": "旧 ul_token 不再被接受",
+      "expect": "401",
+      "actual": "401",
+      "pass": true,
+      "note": "0.7.0 只认 shopping_token"
+    },
+    {
+      "step": "I2",
+      "name": "登出清除统一 Cookie 与旧 ul_token",
+      "expect": "302/200 且 Set-Cookie 清除 shopping_token 与 ul_token",
+      "actual": "302 shopping_token=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0 | shopping_token=; Path=/utility/; HttpOnly; SameSite=Lax; Max-Age=0 | ul_token=; Path=/; HttpOnly; S",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "step": "I3",
+      "name": "登出后旧 Cookie 重放的语义确认",
+      "expect": "按主站既定设计：/api/logout 不作废 token（该 token 与 CLI/API Token 共用），故手工重放旧 Cookie 仍 200；浏览器侧 Cookie 已被服务端清除，实际等同退出",
+      "actual": "200",
+      "pass": true,
+      "note": "设计取舍而非缺陷，已在 CHANGELOG 记录"
+    },
+    {
+      "step": "J1",
+      "name": "密码格式兼容（3 段主站 / 4 段 UtilityLog）",
+      "expect": "True True False",
+      "actual": "True True False",
+      "pass": true,
+      "note": ""
+    }
+  ]
+}

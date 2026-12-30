@@ -161,16 +161,27 @@ CREATE TABLE IF NOT EXISTS bill_tiers (
 -- 多用户表（0.2 起启用）
 -- ============================================================
 
--- 用户表
+-- 用户表（0.7.0 起仅作历史数据/兜底，**不再是认证源**）
 CREATE TABLE IF NOT EXISTS users (
     id            BIGINT NOT NULL AUTO_INCREMENT,
     username      VARCHAR(64) NOT NULL,            -- 登录名
-    password_hash VARCHAR(512) NOT NULL,           -- PBKDF2 哈希
+    password_hash VARCHAR(512) NOT NULL,           -- PBKDF2 哈希（历史字段，不再校验）
     display_name  VARCHAR(128),
     created_at    DATETIME NOT NULL DEFAULT NOW(),
     is_active     TINYINT NOT NULL DEFAULT 1,
     PRIMARY KEY (id),
     UNIQUE KEY uq_users_username (username)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 统一身份映射表（0.7.0）：id / username 均来自 ShoppingLog users 表
+CREATE TABLE IF NOT EXISTS unified_users (
+    id           BIGINT NOT NULL,                  -- = shoppinglog.users.id
+    username     VARCHAR(64) NOT NULL,
+    display_name VARCHAR(128),
+    is_active    TINYINT NOT NULL DEFAULT 1,
+    synced_at    DATETIME NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (id),
+    UNIQUE KEY uq_unified_users_username (username)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- 用户 API Token

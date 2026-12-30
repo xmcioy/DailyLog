@@ -22,14 +22,24 @@
 #   ./deploy.sh install          # 首次部署（需 root 密码建库建用户）
 #   ./deploy.sh upgrade          # 升级（git pull + 同步 + 重启）
 # 环境变量（均可覆盖默认值）：
-#   UL_REPO_DIR  UL_APP_DIR  UL_DB_NAME  UL_DB_USER  UL_DB_PASS
+#   UL_MONOREPO_DIR  UL_REPO_DIR  UL_APP_DIR  UL_DB_NAME  UL_DB_USER  UL_DB_PASS
+#   UL_SHOPLOG_AUTH_BASE  UL_INTERNAL_AUTH_TOKEN  UL_SHOPLOG_CONFIG
 #   UL_MYSQL_HOST  UL_MYSQL_PORT  UL_MYSQL_ROOT_USER  UL_MYSQL_ROOT_PASS
 #   UL_AUTH_PORT  UL_NGINX_PORT
 # ============================================================
 set -euo pipefail
 
 # ---------- 路径与环境（$HOME 推导，不硬编码用户名） ----------
-REPO_DIR="${UL_REPO_DIR:-$HOME/project/UtilityLog}"
+# 0.7.0 起本子系统并入了 ShoppingLog 的 monorepo，源码位置从
+# $HOME/project/UtilityLog 变成 $HOME/project/ShoppingLog/utility。
+# 兼容策略：新默认路径不存在、而老独立仓库还在时，回退老路径并告警
+# （用于尚未完成迁移的机器，保证 upgrade 不会因为路径变了就跑不动）。
+MONOREPO_DIR="${UL_MONOREPO_DIR:-$HOME/project/ShoppingLog}"
+REPO_DIR="${UL_REPO_DIR:-$MONOREPO_DIR/utility}"
+if [ ! -f "$REPO_DIR/auth_server.py" ] && [ -f "$HOME/project/UtilityLog/auth_server.py" ]; then
+  echo "[deploy-warn] $REPO_DIR 下没有 auth_server.py，回退到老独立仓库 $HOME/project/UtilityLog" >&2
+  REPO_DIR="$HOME/project/UtilityLog"
+fi
 APP_DIR="${UL_APP_DIR:-$HOME/myapp/utilitylog}"
 
 # ---------- Python 解释器（0.6.1：全链路统一 3.14） ----------
@@ -104,13 +114,15 @@ write_supervisor_program() {
   ini="$ini_dir/$SUP_PROG.ini"
   cat > "$ini" <<EOF
 ; UtilityLog auth_server（127.0.0.1:${AUTH_PORT}，nginx ${NGINX_PORT} 反代过来）
-; 数据/配置/图片: $APP_DIR ；源码: $REPO_DIR
+; 数据/配置/图片: $APP_DIR ；源码: $REPO_DIR（monorepo: \$HOME/project/ShoppingLog/utility）
 ; 由 deploy.sh 生成（upgrade 幂等刷新）；手动: supervisorctl -c $SUP_CONF restart $SUP_PROG
+; 0.7.0：认证改由 ShoppingLog 统一负责（同一套用户 + shopping_token Cookie），
+;         本进程只作 /utility/ 子路径下的网关；内部共享密钥在 $APP_DIR/auth_config.json
 
 [program:$SUP_PROG]
 command=$PY auth_server.py
 directory=$APP_DIR
-environment=UL_APP_DIR="$APP_DIR",UL_BACKEND="mysql",PYTHONUNBUFFERED="1"
+environment=UL_APP_DIR="$APP_DIR",UL_BACKEND="mysql",UL_PUBLIC_PREFIX="/utility",UL_SHOPLOG_AUTH_BASE="${UL_SHOPLOG_AUTH_BASE:-http://127.0.0.1:8787}",PYTHONUNBUFFERED="1"
 autostart=true
 autorestart=true
 startsecs=3
@@ -163,6 +175,17 @@ need_cmd() { command -v "$1" >/dev/null 2>&1 || die "缺少命令: $1（请先�
 http_code() {
   curl -s --noproxy '*' -o /dev/null -w '%{http_code}' --max-time 8 \
     "http://127.0.0.1:$1$2" 2>/dev/null || echo 000
+}
+
+# 状态码 + Location（统一登录入口验证用：未登录页面请求应 302 到 /login.html?next=...）
+# 输出 "code<TAB>location"，缺 Location 时只有 code。
+http_code_loc() {
+  curl -s --noproxy '*' -o /dev/null -D - -w '%{http_code}' --max-time 8 \
+    "http://127.0.0.1:$1$2" 2>/dev/null \
+    | tr -d '\r' | awk 'BEGIN{c="000";l=""}
+        /^HTTP\//{c=$2}
+        /^[Ll]ocation:/{sub(/^[Ll]ocation:[ \t]*/,"");l=$0}
+        END{print c"\t"l}'
 }
 
 # POST 版状态码（MCP 端点验证用：未鉴权 POST /mcp 期望 401）
@@ -228,7 +251,11 @@ UtilityLog deploy.sh 0.5.4
 未经验证的版本不得发布。
 
 环境变量:
-  UL_REPO_DIR           源码仓库路径（默认 $HOME/project/UtilityLog）
+  UL_MONOREPO_DIR       合并后的仓库根（默认 $HOME/project/ShoppingLog）
+  UL_REPO_DIR           本源码目录（默认 $UL_MONOREPO_DIR/utility）
+  UL_SHOPLOG_AUTH_BASE  统一认证主站地址（默认 http://127.0.0.1:8787）
+  UL_INTERNAL_AUTH_TOKEN 内部共享密钥（默认从主站 config.local.json 读取）
+  UL_SHOPLOG_CONFIG     主站运行配置路径（默认 $HOME/myapp/shoppinglog/config.local.json）
   UL_APP_DIR            运行目录（默认 $HOME/myapp/utilitylog）
   UL_DB_NAME            数据库名（默认 utilitylog）
   UL_DB_USER            低权限应用账号（默认 ul_app）
@@ -304,6 +331,46 @@ write_db_config() {
 EOF
   chmod 600 "$APP_DIR/db_config.json"
   log "已生成运行目录 db_config.json（权限 600）"
+}
+
+write_auth_config() {
+  # 统一认证（0.7.0）：UtilityLog 不再自己认证，改为校验 ShoppingLog 的用户与会话。
+  # 需要的两样东西都写进运行目录的 auth_config.json（权限 600，**不入库**）：
+  #   auth_base    主站地址，固定回环，不走公网
+  #   internal_token 回环内部通道共享密钥，必须与 ShoppingLog 侧
+  #                 （config.local.json 的 internal_auth_token 或环境变量
+  #                 SHOPLOG_INTERNAL_TOKEN）完全一致
+  # 幂等：文件已存在且含 internal_token 时不覆盖，避免每次 upgrade 都换密钥
+  # 以至于和主站失配；要轮换请显式传 UL_INTERNAL_AUTH_TOKEN。
+  local cfg="$APP_DIR/auth_config.json" base token
+  base="${UL_SHOPLOG_AUTH_BASE:-http://127.0.0.1:8787}"
+
+  if [ -n "${UL_INTERNAL_AUTH_TOKEN:-}" ]; then
+    token="$UL_INTERNAL_AUTH_TOKEN"
+  elif [ -f "$cfg" ]; then
+    token=$("$PY" -c "import json,sys;print(json.load(open(sys.argv[1])).get('internal_token',''))" "$cfg" 2>/dev/null || true)
+  fi
+  if [ -z "${token:-}" ]; then
+    # 优先复用主站已经配好的密钥，两边天然一致
+    local shopcfg="${UL_SHOPLOG_CONFIG:-$HOME/myapp/shoppinglog/config.local.json}"
+    if [ -f "$shopcfg" ]; then
+      token=$("$PY" -c "import json,sys;print(json.load(open(sys.argv[1])).get('internal_auth_token',''))" "$shopcfg" 2>/dev/null || true)
+    fi
+  fi
+  if [ -z "${token:-}" ]; then
+    token=$("$PY" -c "import secrets;print(secrets.token_urlsafe(32))")
+    warn "主站未配置 internal_auth_token，已为本次部署生成临时密钥（仅写入 $cfg）"
+    warn "需在主站 config.local.json 里补上同名的 internal_auth_token，否则统一登录校验会返回 403"
+  fi
+
+  cat > "$cfg" <<EOF
+{
+  "auth_base": "$base",
+  "internal_token": "$token"
+}
+EOF
+  chmod 600 "$cfg"
+  log "已写入统一认证配置 $cfg（auth_base=$base，密钥不进日志/仓库）"
 }
 
 write_plist() {
@@ -509,18 +576,25 @@ apply_migrations() {
 
 verify() {
   log "验证服务..."
-  local login_code data_code api_code set_code mcp_code
-  login_code=$(http_code "$AUTH_PORT" /login.html)
+  local login_code data_code api_code set_code mcp_code login_line login_loc
+  login_line=$(http_code_loc "$AUTH_PORT" /login.html)
+  login_code=${login_line%%	*}
+  login_loc=${login_line#*	}
   data_code=$(http_code "$AUTH_PORT" /data.js)
   api_code=$(http_code "$AUTH_PORT" /api/me)
   set_code=$(http_code "$AUTH_PORT" /settings.html)
   mcp_code=$(post_code "$AUTH_PORT" /mcp)
-  echo "  auth_server 直连 :${AUTH_PORT} /login.html    -> ${login_code}（期望 200）"
+  # 0.7.0 起全站只有一个登录入口（主站 /login.html），本服务不再渲染登录表单：
+  # 未登录的页面请求一律 302 到 /login.html?next=<原始地址>。
+  echo "  auth_server 直连 :${AUTH_PORT} /login.html    -> ${login_code} ${login_loc}（期望 302 到 /login.html?next=）"
   echo "  auth_server 直连 :${AUTH_PORT} /data.js       -> ${data_code}（期望 401）"
   echo "  auth_server 直连 :${AUTH_PORT} /api/me        -> ${api_code}（期望 401）"
   echo "  auth_server 直连 :${AUTH_PORT} /mcp(POST 未鉴权) -> ${mcp_code}（期望 401）"
-  # 注意：settings.html 是页面，未登录时按设计回登录页（200），不是 401。
-  echo "  auth_server 直连 :${AUTH_PORT} /settings.html -> ${set_code}（期望 200，未登录回登录页）"
+  # settings.html 是页面，未登录按设计回统一登录页（302），不是 401。
+  echo "  auth_server 直连 :${AUTH_PORT} /settings.html -> ${set_code}（期望 302，未登录回统一登录页）"
+  if [ "$login_code" = "302" ] && [ "${login_loc#*/login.html?next=}" = "$login_loc" ]; then
+    warn "未登录跳转目标不含 /login.html?next=（收到: ${login_loc:-<空>}），统一登录入口可能没接上"
+  fi
 
   if [ "${NGINX_PORT}" != "${AUTH_PORT}" ]; then
     local ngx_code ngx_mcp_code ngx_big_code
@@ -534,11 +608,11 @@ verify() {
       -X POST -H 'Content-Type: application/json' --data-binary @"$bigf" \
       "http://127.0.0.1:$NGINX_PORT/mcp" 2>/dev/null || echo 000)
     rm -f "$bigf"
-    echo "  nginx 反代 :${NGINX_PORT} /login.html  -> ${ngx_code}（期望 200）"
+    echo "  nginx 反代 :${NGINX_PORT} /login.html  -> ${ngx_code}（期望 302 到统一登录页）"
     echo "  nginx 反代 :${NGINX_PORT} /mcp(POST 未鉴权) -> ${ngx_mcp_code}（期望 401，MCP 与前端同端口）"
     echo "  nginx 反代 :${NGINX_PORT} /mcp(2MB 大body) -> ${ngx_big_code}（期望 401；413 = client_max_body_size 太小，账单上传会被挡）"
-    if [ "$ngx_code" != "200" ]; then
-      warn "nginx 反代未返回 200（可能 nginx 未启动或未配置 :${NGINX_PORT}）"
+    if [ "$ngx_code" != "302" ] && [ "$ngx_code" != "200" ]; then
+      warn "nginx 反代 /login.html 返回 ${ngx_code}（期望 302；单入口上线后旧 8089 站点应改 301 到新入口）"
     fi
     if [ "$ngx_mcp_code" != "401" ]; then
       warn "nginx 反代 /mcp 未返回 401（MCP HTTP 端点异常，请检查 auth_server 是否为新版）"
@@ -553,7 +627,7 @@ verify() {
   missing=$(mysql_app -N -e "
     SELECT COUNT(*) FROM (
       SELECT 'users' t UNION ALL SELECT 'families' UNION ALL SELECT 'api_tokens'
-      UNION ALL SELECT 'family_members'
+      UNION ALL SELECT 'family_members' UNION ALL SELECT 'unified_users'
       UNION ALL SELECT 'bills_water' UNION ALL SELECT 'bills_electric' UNION ALL SELECT 'bills_gas'
     ) core
     WHERE core.t NOT IN (
@@ -561,8 +635,8 @@ verify() {
     )" 2>/dev/null || echo "N/A")
   echo "  MySQL ${DB_NAME} 核心表缺失数量 -> ${missing}（期望 0）"
 
-  if [ "$login_code" != "200" ] || [ "$data_code" != "401" ] \
-     || [ "$api_code" != "401" ] || [ "$set_code" != "200" ] \
+  if [ "$login_code" != "302" ] || [ "$data_code" != "401" ] \
+     || [ "$api_code" != "401" ] || [ "$set_code" != "302" ] \
      || [ "$mcp_code" != "401" ] \
      || [ "$missing" != "0" ]; then
     die "服务验证未通过，请检查 auth_server.log：${APP_DIR}/auth_server.log"
@@ -608,7 +682,7 @@ do_install() {
   detect_mysql
   ensure_python_deps
   [ -d "$REPO_DIR" ] || die "源码仓库不存在: $REPO_DIR"
-  [ -f "$REPO_DIR/auth_server.py" ] || die "$REPO_DIR 不是 UtilityLog 源码仓库根（缺少 auth_server.py）"
+  [ -f "$REPO_DIR/auth_server.py" ] || die "$REPO_DIR 不是 UtilityLog 源码目录根（缺少 auth_server.py；monorepo 下应为 $MONOREPO_DIR/utility）"
 
   # 1) 解析 MySQL 连接信息（root 建库建用户）
   log "检查 MySQL $MYSQL_HOST:$MYSQL_PORT 可达性"
@@ -638,6 +712,9 @@ SQL
 
   # 4) 生成 db_config.json
   write_db_config
+
+  # 4.1) 生成统一认证配置（auth_config.json：主站地址 + 内部共享密钥）
+  write_auth_config
 
   # 5) 幂等建表 + 数据迁移
   apply_schema
@@ -690,6 +767,9 @@ do_upgrade() {
 
   # 2.1) 站点软链：site/images → 运行目录 images/（账单截图访问）
   link_images
+
+  # 2.2) 统一认证配置（已存在则保留既有密钥，不覆盖）
+  write_auth_config
 
   # 3) 必要 schema 变更（幂等，不触碰数据）+ 数据迁移
   apply_schema

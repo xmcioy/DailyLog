@@ -34,6 +34,7 @@ ShoppingLog 0.2 多用户 API 服务（本地常驻，仅监听 127.0.0.1，由 
 import argparse
 import base64
 import hashlib
+import hmac
 import io
 import json
 import mimetypes
@@ -283,6 +284,26 @@ def connect():
     return conn
 
 
+def internal_auth_token() -> str:
+    """回环互通共享密钥（UtilityLog 内部通道用）。
+
+    优先级：环境变量 SHOPLOG_INTERNAL_TOKEN > config.local.json 的
+    ``internal_auth_token``。未配置时该通道整体关闭（返回空串），
+    主站登录/会话/API Key 都不受影响。
+    """
+    v = (os.environ.get("SHOPLOG_INTERNAL_TOKEN") or "").strip()
+    if v:
+        return v
+    try:
+        cfg_file = ROOT / "config.local.json"
+        if cfg_file.exists():
+            cfg = json.loads(cfg_file.read_text(encoding="utf-8"))
+            return str(cfg.get("internal_auth_token") or "").strip()
+    except Exception:
+        pass
+    return ""
+
+
 # --------------------------------------------------------------------------
 # 密码策略
 # --------------------------------------------------------------------------
@@ -326,12 +347,32 @@ def hash_password(password: str) -> str:
 
 
 def verify_password(password_hash: str, password: str) -> bool:
+    """校验 PBKDF2 密码哈希，兼容两种历史格式。
+
+    * 3 段（本仓库 hash_password 产物）：``pbkdf2_sha256$salt$hash``，迭代次数固定 120000
+    * 4 段（UtilityLog 老账号产物）：``pbkdf2_sha256$iters$salt$hash``
+
+    统一用户体系后两人共用一个 users 表，两种格式必须都能登录，
+    否则历史上的 utility 账号会在合并登录页里被判为密码错误。
+    """
+    if not password_hash or password is None:
+        return False
     try:
-        algo, salt, hx = password_hash.split("$", 2)
-        if algo != "pbkdf2_sha256":
+        parts = password_hash.split("$")
+        if not parts or parts[0] != "pbkdf2_sha256":
             return False
-        h = hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt), 120_000)
-        return h.hex() == hx
+        if len(parts) == 3:
+            _, salt, hx = parts
+            iters = 120_000
+        elif len(parts) == 4:
+            _, iters_s, salt, hx = parts
+            iters = int(iters_s)
+            if iters <= 0 or iters > 2_000_000:
+                return False
+        else:
+            return False
+        h = hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt), iters)
+        return hmac.compare_digest(h.hex(), hx)
     except Exception:
         return False
 
@@ -1328,6 +1369,10 @@ class Handler(BaseHTTPRequestHandler):
             self._handle_apikeys_list()
         elif path == "/api/users":
             self._handle_users_list()
+        elif path == "/api/auth/users":
+            # 迁移脚本（utility/scripts/migrate_unified_users.py）按只读语义用 GET 取用户清单；
+            # POST 分支保留兼容旧调用方。两条路径同一实现，都要过回环来源 + 共享密钥校验。
+            self._handle_internal_list_users()
         else:
             self._send(404, {"ok": False, "error": "not found"})
 
@@ -1600,6 +1645,12 @@ class Handler(BaseHTTPRequestHandler):
             self._handle_login()
         elif path == "/api/logout":
             self._handle_logout()
+        elif path == "/api/auth/verify-password":
+            self._handle_internal_verify_password()
+        elif path == "/api/auth/change-password":
+            self._handle_internal_change_password()
+        elif path == "/api/auth/users":
+            self._handle_internal_list_users()
         elif path == "/api/mcp":
             self._handle_mcp()
         elif path == "/api/add":
@@ -1703,6 +1754,132 @@ class Handler(BaseHTTPRequestHandler):
                          "apikey": u.get("apikey") or ""}, extra_headers={
             "Set-Cookie": f"{COOKIE_NAME}={new_token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={COOKIE_MAX_AGE}",
         })
+
+    # ---- 内部：用户名密码校验（UtilityLog Basic 兼容通道） ----
+    def _internal_guard(self):
+        """内部通道三重防线：回环来源 + 共享密钥 + 通道已配置。
+
+        返回 True 表示放行；否则已经把 403 写回去了。
+        """
+        remote = (self.client_address[0] if self.client_address else "") or ""
+        if remote not in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
+            self._send(403, {"ok": False, "error": "forbidden"})
+            return False
+        expect = internal_auth_token()
+        if not expect:
+            self._send(403, {"ok": False, "error": "internal channel disabled"})
+            return False
+        got = self.headers.get("X-Internal-Token") or ""
+        if not hmac.compare_digest(got, expect):
+            self._send(403, {"ok": False, "error": "forbidden"})
+            return False
+        return True
+
+    def _handle_internal_verify_password(self):
+        """给同机 UtilityLog 进程用的**只校验、不签发**接口。
+
+        为什么需要它：统一用户体系后 Basic 认证必须校验 shoppinglog.users，
+        而 UtilityLog 的库账号读不到这个库（也不该为了认证去开跨库权限）。
+        三条防线，缺一不可：
+
+        1. 只接受回环地址（nginx 反代进来的请求来源不是 127.0.0.1 的，直接拒）
+        2. 必须带 ``X-Internal-Token``，且与配置里的共享密钥恒等比较
+        3. **不签发也不轮换 token**，只回用户身份，避免把登录副作用暴露成接口
+        """
+        if not self._internal_guard():
+            return
+        body = self._read_json()
+        if not body or not body.get("username") or body.get("password") is None:
+            return self._send(400, {"ok": False, "error": "缺少 username/password"})
+        username = str(body["username"]).strip()
+        conn = connect()
+        try:
+            u = conn.execute("SELECT * FROM users WHERE username=?", (username,)).fetchone()
+        finally:
+            conn.close()
+        if not u or not verify_password(u["password_hash"], str(body["password"])):
+            return self._send(401, {"ok": False, "error": "用户名或密码错误"})
+        if u.get("deleted_at"):
+            return self._send(401, {"ok": False, "error": "用户名或密码错误"})
+        if not u.get("is_active", 1):
+            return self._send(403, {"ok": False, "error": "账号已被停用，请联系管理员"})
+        self._send(200, {"ok": True, "user": {
+            "id": u["id"],
+            "username": u["username"],
+            "display_name": u.get("display_name") or u["username"],
+            "is_active": int(u.get("is_active", 1) or 0) or 1,
+        }})
+
+    # ---- 内部：修改密码（统一用户体系下唯一写入口） ----
+    def _handle_internal_change_password(self):
+        """UtilityLog「设置 → 修改密码」的落点。
+
+        主站 users 表是唯一认证源，UtilityLog 不能自己改 —— 委托到这里。
+        改密后按主站策略轮换会话 token，并把新 token 返回给调用方，
+        由调用方用同一个 Cookie 名重新种下，避免用户改完密码两个 Tab 一起掉线。
+        """
+        if not self._internal_guard():
+            return
+        body = self._read_json() or {}
+        username = str(body.get("username") or "").strip()
+        old_pw = str(body.get("old_password") or "")
+        new_pw = str(body.get("new_password") or "")
+        if not username or not old_pw or not new_pw:
+            return self._send(400, {"ok": False, "error": "缺少 username/old_password/new_password"})
+        conn = connect()
+        try:
+            u = conn.execute("SELECT * FROM users WHERE username=?", (username,)).fetchone()
+        finally:
+            conn.close()
+        if not u or not verify_password(u["password_hash"], old_pw):
+            return self._send(403, {"ok": False, "error": "原密码不正确"})
+        if u.get("deleted_at") or not u.get("is_active", 1):
+            return self._send(403, {"ok": False, "error": "账号不可用"})
+        err = check_password_strength(new_pw)
+        if err:
+            return self._send(400, {"ok": False, "error": err})
+        if new_pw.lower() == u["username"].lower():
+            return self._send(400, {"ok": False, "error": "密码不能与用户名相同"})
+        if old_pw == new_pw:
+            return self._send(400, {"ok": False, "error": "新密码不能与原密码相同"})
+        new_token = secrets.token_hex(TOKEN_BYTES)
+        conn = connect()
+        try:
+            conn.execute("UPDATE users SET password_hash=?, token=? WHERE id=?",
+                         (hash_password(new_pw), new_token, u["id"]))
+            conn.commit()
+        finally:
+            conn.close()
+        self._send(200, {"ok": True, "token": new_token})
+
+    def _handle_internal_list_users(self):
+        """给迁移脚本用的**只读**用户清单（回环 + 共享密钥）。
+
+        用途：UtilityLog 的历史数据里 ``user_id`` 指向旧库 users.id，
+        迁移时要按 username 对齐到本库 users.id。运行账号 ul_app 没有
+        shoppinglog 库权限，所以由本进程代读，脚本拿结果做重映射。
+
+        只返回 id / username / display_name / is_active，绝不返回
+        password_hash 或 token —— 即使内部通道被滥用也拿不到凭据。
+        """
+        if not self._internal_guard():
+            return
+        conn = connect()
+        try:
+            rows = conn.execute(
+                "SELECT id, username, display_name, is_active FROM users "
+                "ORDER BY id"
+            ).fetchall()
+        finally:
+            conn.close()
+        users = [{
+            "id": r["id"],
+            "username": r["username"],
+            "display_name": r.get("display_name") or "",
+            "is_active": int(r.get("is_active", 1) or 0),
+            "deleted": bool(r.get("deleted_at")) if "deleted_at" in r.keys() else False,
+        } for r in rows]
+        self._send(200, {"ok": True, "users": users, "count": len(users)})
 
     # ---- 记录增删改 ----
     @require_user

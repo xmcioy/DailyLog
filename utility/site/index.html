@@ -130,6 +130,7 @@ border-radius:14px;padding:6px 14px;font-size:12px;text-decoration:none;transiti
 </style>
 </head>
 <body>
+<script src="/uni-nav.js" defer></script>
 
 <div class="header">
   <h1>家庭水电气账单</h1>
@@ -137,8 +138,8 @@ border-radius:14px;padding:6px 14px;font-size:12px;text-decoration:none;transiti
   <div class="userbar">
     <span class="who" id="userBar">欢迎，<b id="curUser">-</b></span>
     <button class="upload-btn" type="button" onclick="openUpload()">＋ 上传账单</button>
-    <a class="settings-btn" href="/settings.html">设置</a>
-    <form action="/logout" method="post"><button class="logout-btn" type="submit">退出登录</button></form>
+    <a class="settings-btn" href="/utility/settings.html">设置</a>
+    <form action="/utility/logout" method="post"><button class="logout-btn" type="submit">退出登录</button></form>
   </div>
   <div class="family-tabs" id="familyTabs"></div>
 </div>
@@ -318,11 +319,16 @@ function uEsc(s){
   return String(s == null ? "" : s).replace(/[&<>"']/g, c =>
     ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 }
+// 统一入口后本站挂在 /utility/ 子路径下，后端接口同样带前缀。
+// 页面内的调用一律写 "/api/xxx"，由这里统一补前缀，避免逐个改调用点漏改。
+const API_BASE = "/utility";
+const LOGIN_URL = "/login.html?next=" + encodeURIComponent(location.pathname);
+
 async function uApi(path, opts){
-  const r = await fetch(path, Object.assign({credentials:"same-origin"}, opts||{}));
+  const r = await fetch(API_BASE + path, Object.assign({credentials:"same-origin"}, opts||{}));
   let data = null;
   try { data = await r.json(); } catch(e) { data = {ok:false, error:"响应解析失败"}; }
-  if (r.status === 401){ location.href = "/login.html"; throw new Error("未登录"); }
+  if (r.status === 401){ location.href = LOGIN_URL; throw new Error("未登录"); }
   return {status:r.status, data};
 }
 function uShowMsg(el, text, kind){

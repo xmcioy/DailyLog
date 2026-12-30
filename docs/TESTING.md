@@ -49,6 +49,37 @@ bash scripts/deploy.sh             # 部署并自检
 SHOPLOG_API_TOKEN=<网页设置里的 API Token> bash scripts/deploy.sh
 ```
 
+## 2.5 单入口 + 统一用户端到端验证（0.7.0 起）
+
+改动了登录 / Cookie / `/utility/` 前缀 / nginx 分流 / 迁移脚本时，除两套自动测试外，还要在
+**临时端口 + 独立测试库**上跑一遍真实 HTTP 端到端，不允许只写结论。
+
+约束：不 reload / restart 线上 nginx 与 supervisor，不改 `/opt/homebrew/etc/nginx/servers/` 生效配置，
+不写生产库 `shoppinglog` / `utilitylog`。
+
+```bash
+# 1. 从生产库只读复制出独立 SQLite 测试库（主站 + 水电费各一份），并写不含真实凭据的测试配置
+#    主站：<test>/shop/data/shopping.db   水电费：<test>/util/data/utility.db
+# 2. 起两个后端（临时端口）
+SHOPLOG_ROOT=<test>/shop SHOPLOG_INTERNAL_TOKEN=e2e-test-internal-token \
+  python3 scripts/server.py --port 18787 &
+UL_APP_DIR=<test>/util UL_DB=<test>/util/data/utility.db UL_BACKEND=sqlite \
+  UL_AUTH_PORT=18099 UL_PUBLIC_PREFIX=/utility \
+  UL_SHOPLOG_AUTH_BASE=http://127.0.0.1:18787 \
+  UL_INTERNAL_AUTH_TOKEN=e2e-test-internal-token python3 utility/auth_server.py &
+# 3. 用一个最小反向代理模拟 nginx：/utility/* 剥前缀转 18099，其余转 18787，静态页取 site/
+python3 <test>/proxy.py &            # 127.0.0.1:18088
+# 4. 跑用例（会重置测试副本里 xmcioy 的口令为已知测试口令，生产哈希不动）
+python3 <test>/e2e_run.py
+```
+
+必须覆盖：未登录 `401` / `302`、统一账号登录后 `shopping_token` 跨站可用（主站 `/api/me` 与
+`/utility/api/families` 同时通过）、购物侧一条记录增删改查、水电侧账单新增 + 重复探测 + 确认覆盖 +
+新建家庭与家庭切换、旧 `ul_token` 被拒、登出清 Cookie、迁移脚本 `--dry-run` / 真跑 / 重复执行幂等、
+迁移前后 `/utility/data.js` 与 `families` 的可见性变化。
+
+0.7.0 的实测结果留证：`docs/e2e-0.7.0-report.json`（34 项，全部通过）。
+
 ## 3. 手动复核（可选）
 
 ```bash

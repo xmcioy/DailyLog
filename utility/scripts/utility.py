@@ -58,10 +58,24 @@ def get_conn():
 
 
 def user_id_by_name(username):
+    """用户名 → 统一用户 id（业务表 user_id 一律用这个值）。
+
+    0.7.0 起用户身份的唯一来源是 ShoppingLog 的 users 表，本地只留一张
+    ``unified_users`` 镜像（id 与主站一致）。业务 SQL 里的 families.user_id /
+    bills_*.user_id / family_members.user_id 全部按这个 id 存，
+    所以这里先查镜像、再退回历史 users 表（迁移脚本执行前的老库）。
+    """
     if not username:
         return None
     conn = get_conn()
     try:
+        try:
+            row = conn.execute("SELECT id FROM unified_users WHERE username=?",
+                               (username,)).fetchone()
+        except Exception:
+            row = None   # 镜像表还没建（未跑迁移的老库）
+        if row is not None:
+            return row["id"]
         row = conn.execute("SELECT id FROM users WHERE username=?", (username,)).fetchone()
         return row["id"] if row else None
     finally:
@@ -72,12 +86,18 @@ def require_user(username, cmd):
     """校验操作者存在；不存在则报错退出"""
     uid = user_id_by_name(username)
     if uid is None:
-        print(f"error: user '{username}' not found (run: utility.py register --user {username} --password ...)")
+        print(f"error: user '{username}' not found (用户需在主站 ShoppingLog 注册，"
+              f"再用 migrate_unified_users.py 同步到 utilitylog)")
         sys.exit(1)
     return uid
 
 
 def hash_password(password: str) -> str:
+    """历史注册用的 PBKDF2 4 段格式（0.7.0 起仅迁移脚本/测试使用）。
+
+    真正的密码校验在 ShoppingLog；这里保留是为了让老的
+    ``register`` 子命令在离线测试时仍能生成合法哈希。
+    """
     salt = secrets.token_bytes(16)
     digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 120000)
     return f"pbkdf2_sha256$120000${salt.hex()}${digest.hex()}"
@@ -191,6 +211,43 @@ def owned_family_ids(user):
         conn.close()
 
 
+def user_names(ids):
+    """批量取用户名显示信息：``{id: {"username":..., "display_name":...}}``。
+
+    0.7.0 用户资料分两处：``unified_users``（主站镜像，权威）与历史 ``users``。
+    这里用 Python 侧合并而不是 SQL JOIN —— 未跑迁移的老库可能还没有镜像表，
+    JOIN 会让整条查询直接报错，而合并只是少显示个名字。
+    同步函数，内部自管连接。
+    """
+    plain = [int(i) for i in dict.fromkeys(x for x in (ids or []) if x is not None)]
+    if not plain:
+        return {}
+    out = {}
+    conn = get_conn()
+    try:
+        ph = ",".join("?" * len(plain))
+        try:
+            rows = conn.execute(
+                f"SELECT id, username, display_name FROM unified_users WHERE id IN ({ph})",
+                plain).fetchall()
+        except Exception:
+            rows = []
+        for r in rows:
+            out[int(r["id"])] = {"username": r["username"],
+                                 "display_name": r["display_name"]}
+        missing = [i for i in plain if i not in out]
+        if missing:
+            ph2 = ",".join("?" * len(missing))
+            for r in conn.execute(
+                    f"SELECT id, username, display_name FROM users WHERE id IN ({ph2})",
+                    missing).fetchall():
+                out[int(r["id"])] = {"username": r["username"],
+                                     "display_name": r["display_name"]}
+    finally:
+        conn.close()
+    return out
+
+
 def _in_clause(ids):
     """生成 IN 占位符与参数；空列表时返回永假条件"""
     if not ids:
@@ -205,15 +262,18 @@ def list_families(user):
     try:
         rows = conn.execute(
             "SELECT f.id, f.name, f.user_id, "
-            "       COALESCE(m.role, CASE WHEN f.user_id = ? THEN 'owner' ELSE 'member' END) AS role, "
-            "       u.username AS owner "
+            "       COALESCE(m.role, CASE WHEN f.user_id = ? THEN 'owner' ELSE 'member' END) AS role "
             "FROM families f "
             "LEFT JOIN family_members m ON m.family_id = f.id AND m.user_id = ? "
-            "LEFT JOIN users u ON u.id = f.user_id "
             "WHERE f.user_id = ? OR m.user_id = ? "
             "ORDER BY f.id",
             (uid, uid, uid, uid)).fetchall()
-        return [dict(r) for r in rows]
+        records = [dict(r) for r in rows]
+        names = user_names([r["user_id"] for r in records])
+        for r in records:
+            info = names.get(int(r["user_id"])) or {}
+            r["owner"] = info.get("display_name") or info.get("username")
+        return records
     finally:
         conn.close()
 
@@ -312,20 +372,41 @@ def list_family_members(family_id, by_user=None):
         if ok is None:
             return []
         rows = conn.execute(
-            "SELECT m.user_id, u.username, m.role, m.created_at "
-            "FROM family_members m JOIN users u ON u.id = m.user_id "
+            "SELECT m.user_id, m.role, m.created_at "
+            "FROM family_members m "
             "WHERE m.family_id=? ORDER BY CASE m.role WHEN 'owner' THEN 0 ELSE 1 END, m.user_id",
             (family_id,)).fetchall()
-        return [dict(r) for r in rows]
+        records = [dict(r) for r in rows]
+        names = user_names([r["user_id"] for r in records])
+        for r in records:
+            info = names.get(int(r["user_id"])) or {}
+            r["username"] = info.get("username")
+            r["display_name"] = info.get("display_name") or info.get("username")
+        return records
     finally:
         conn.close()
 
 
 def list_users():
+    """用户清单（id/username/display_name/is_active）。
+
+    0.7.0 优先读 ``unified_users``（主站镜像）；镜像不可用时退回历史 users。
+    """
     conn = get_conn()
-    rows = conn.execute("SELECT id, username, display_name, is_active FROM users ORDER BY id").fetchall()
-    conn.close()
-    return [dict(r) for r in rows]
+    try:
+        try:
+            rows = conn.execute(
+                "SELECT id, username, display_name, is_active FROM unified_users "
+                "ORDER BY id").fetchall()
+        except Exception:
+            rows = []
+        if not rows:
+            rows = conn.execute(
+                "SELECT id, username, display_name, is_active FROM users "
+                "ORDER BY id").fetchall()
+        return [dict(r) for r in rows]
+    finally:
+        conn.close()
 
 
 TABLE_BY_TYPE = {

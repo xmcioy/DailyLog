@@ -1,4 +1,15 @@
-; ShoppingLog API（127.0.0.1:8787，nginx 8088 反代过来）
+; ShoppingLog API（127.0.0.1:8787，nginx 8088 单入口反代过来）
+;
+; 0.7.0 起本仓库是 monorepo：本目录是主站（购物记录），UtilityLog 源码在
+; utility/ 子目录、由 docs/supervisor.utilitylog.ini.example 单独托管在 8099。
+; 两个 program 共用同一套用户表（shoppinglog.users）与同一个 shopping_token
+; 登录态，所以：
+;   · 本 program 是**唯一**认证源，不要停掉它给水电费页面做「临时维护」——
+;     UtilityLog 的登录校验依赖本进程的 /api/auth/verify-password 与 /api/me；
+;   · 改密码、注册账号都只在本进程的库里发生，UtilityLog 只读。
+;   · 内部调用凭据走 SHOPLOG_INTERNAL_AUTH_TOKEN 环境变量或运行目录的
+;     auth_config.json，**不要写进仓库**。
+;
 ; 用法示例：
 ;   cp docs/supervisor.shoppinglog.ini.example ~/myapp/supervisor/conf.d/shoppinglog.ini
 ;   supervisorctl -c ~/myapp/supervisor/supervisord.conf reread && update

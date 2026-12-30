@@ -170,14 +170,25 @@ CREATE INDEX IF NOT EXISTS idx_bill_tiers_bill ON bill_tiers(bill_type, bill_id)
 -- 多用户表（0.2 起启用）
 -- ============================================================
 
--- 用户表
+-- 用户表（0.7.0 起仅作历史数据/兜底，**不再是认证源**）
+-- 认证源 = ShoppingLog 的 users 表；本表保留用于旧数据引用与离线兜底。
 CREATE TABLE IF NOT EXISTS users (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     username      TEXT NOT NULL UNIQUE,           -- 登录名
-    password_hash TEXT NOT NULL,                  -- PBKDF2/argon2 哈希
+    password_hash TEXT NOT NULL,                  -- PBKDF2/argon2 哈希（历史字段，不再校验）
     display_name  TEXT,
     created_at    TEXT NOT NULL DEFAULT (datetime('now','localtime')),
     is_active     INTEGER NOT NULL DEFAULT 1
+);
+
+-- 统一身份映射表（0.7.0）：id / username 均来自 ShoppingLog users 表
+-- 业务表里所有 user_id 一律指向这里的 id；认证成功时幂等 upsert（见 scripts/unified_auth.py）
+CREATE TABLE IF NOT EXISTS unified_users (
+    id           INTEGER PRIMARY KEY,             -- = shoppinglog.users.id
+    username     TEXT NOT NULL UNIQUE,
+    display_name TEXT,
+    is_active    INTEGER NOT NULL DEFAULT 1,
+    synced_at    TEXT NOT NULL DEFAULT (datetime('now','localtime'))
 );
 
 -- 用户 API Token（供 Skill / 外部程序调用）

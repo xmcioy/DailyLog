@@ -39,6 +39,7 @@
 </style>
 </head>
 <body>
+<script src="/uni-nav.js" defer></script>
   <div class="card">
     <h1>ShoppingLog</h1>
     <p>请输入用户名和密码登录</p>
@@ -57,6 +58,17 @@
     <div class="alt">还没有账号？<a href="/register.html">注册</a></div>
   </div>
   <script>
+    // 全站唯一登录入口。next 参数用于登录后回到来源页（例如水电费 Tab 的
+    // /utility/）：只接受站内绝对路径，拒绝 //evil.com 这类协议相对地址，
+    // 避免被当成开放重定向。
+    function safeNext() {
+      var raw = new URLSearchParams(location.search).get("next");
+      if (!raw) return "/";
+      if (raw.charAt(0) !== "/" || raw.charAt(1) === "/") return "/";
+      if (raw.indexOf("\\") >= 0) return "/";
+      return raw;
+    }
+
     document.getElementById("f").addEventListener("submit", function (e) {
       e.preventDefault();
       var err = document.getElementById("err");
@@ -71,7 +83,7 @@
           password: document.getElementById("password").value
         })
       }).then(function (r) { return r.json(); }).then(function (d) {
-        if (d.ok) { location.href = "/"; }
+        if (d.ok) { location.href = safeNext(); }
         else { err.textContent = d.error || "用户名或密码错误"; btn.disabled = false; btn.textContent = "登 录"; }
       }).catch(function () {
         err.textContent = "登录服务未运行，请确认服务已启动";
