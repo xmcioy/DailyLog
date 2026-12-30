@@ -5,6 +5,45 @@
 
 ---
 
+## 0.8.0（2026-12-30）
+
+**代码层整合：抽公共层 `shared/`、MCP 协议合并、启动与测试入口统一；进程数不变**
+
+0.7.x 解决的是「一个网址、一套用户、一套凭据」，但实现上仍有大量重复：
+密码哈希两套（3 段 / 4 段各写一遍）、Cookie 常量两处、JSON 响应工具两处、
+MCP 的 JSON-RPC 分发两份（157 行 + 707 行）、部署与判活逻辑三份、测试入口两个。
+0.8.0 把这些收敛成一份，**保留双进程**（理由见 `docs/ARCHITECTURE.md`：
+库权限隔离、账单 PDF 解析的 CPU 隔离、故障域独立）。
+
+### 公共层 `shared/`
+
+| 模块 | 职责 | 取代了 |
+|---|---|---|
+| `shared/auth.py` | 密码哈希（生成 3 段 / 校验兼容 3、4 段）、会话 token、`shopping_token` 常量与 Cookie 属性、apikey 生成、内部通道校验（回环 + 常量时间比较） | `server.py` 里的 `hash_password` / `verify_password` / `_internal_guard`、`utility.py` 的 `hash_password`、两处 Cookie 常量 |
+| `shared/http.py` | JSON / 错误响应、路由分发、静态文件服务、缓存头 | `server.py::_send`、`auth_server.py::_json` / `_json_err` |
+| `shared/db.py` | MySQL / SQLite 连接工厂、占位符适配、行转字典、事务上下文 | 以 `utility/scripts/db_backend.py` 为基础提升，购物侧复用 |
+| `shared/config.py` | 三份配置文件 + 环境变量覆盖，统一 Settings | 三处各自读文件 |
+| `shared/mcp_core.py` | JSON-RPC 2.0、initialize / tools/list / tools/call、SSE、错误码、Bearer 钩子 | 两份协议实现合并，各自只留工具注册表 |
+| `shared/deploy_common.sh` | 解释器选择、supervisor 判活、健康探针 | 两份 `deploy.sh` + `ensure_service.sh` 的重复段 |
+
+### 其他
+
+- **MCP 一套配置**：`/api/mcp`（购物工具组）与 `/utility/api/mcp`（账单工具组）共用协议层与同一凭据源，说明合并到 `docs/MCP.md`。
+- **启动 / 部署 / 状态统一**：新增 `scripts/deploy_all.sh`、`scripts/status.sh`、`scripts/restart.sh`；两个旧 `deploy.sh` 改为薄封装，既有命令仍可用。
+- **测试一个入口**：`python3 scripts/run_tests.py` 一次跑完主站单测 + 水电费单测 + MCP 协议测试。
+- **版本号统一**：`utility/__version__` 改为读仓库根 `VERSION`（原先硬编码 `0.6.0`，与主站漂移）。
+- **修**：`utility/scripts/deploy.sh` 的 `rsync --delete` 未排除 `backups/`，会把迁移与导入脚本的自动备份删掉 —— 已加排除。
+- **修**：`HEAD /utility/` 原先 501，静态与页面路由现在正确返回 200 与 `Content-Length`。
+
+### 验证
+
+- 统一测试入口：**158 通过 / 0 失败**（主站 80 + 水电费 35 + MCP 43）。
+- `docs/e2e/e2e_apikeys.py`：**25 / 25 通过** —— 未登录 401、主站签发的 Key 两站 MCP 均可用、吊销后两站同时失效（含缓存清理回调）、两 Tab Key 列表同源、代理端点表单转 JSON。
+- 拓扑：临时端口 18787（主站）/ 18099（水电费）/ 18088（模拟单入口），数据为生产库只读副本，全程未写生产库。
+- 注：测试主站需设 `SHOPLOG_UTILITY_AUTH_BASE=http://127.0.0.1:18099`，否则吊销后的缓存清理回调会打到默认 8099；生产环境默认值 8099 正好正确。
+
+---
+
 ## 0.7.2（2026-12-30）
 
 **全站一条顶栏：Tab + 用户信息 + 设置 + 登录/退出，页面里不再有第二套用户区**

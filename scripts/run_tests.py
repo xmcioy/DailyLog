@@ -1,16 +1,28 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""ShoppingLog 集成测试。commit 前必须全绿。
+"""统一测试入口（0.8.0）。commit 前必须全绿。
+
+一条命令覆盖全部四个套件，不再分别记「主站跑这个、水电费跑那个」：
+
+===================  ==========================================================
+套件                 内容
+===================  ==========================================================
+``main``             主站集成测试（本文件 CASES：鉴权/密码/权限/隔离/可见性...）
+``utility``          ``utility/scripts/test_bill_parser.py`` + ``test_db_backend.py``
+``mcp``              ``scripts/test_mcp_protocol.py``（协议层，两侧注册表）
+                     + ``scripts/test_mcp.py``（stdio 端到端，临时目录起服务）
+===================  ==========================================================
 
 用法：
-  python3 scripts/run_tests.py            # 全量
-  python3 scripts/run_tests.py -k auth    # 只跑名称含 auth 的用例
-  python3 scripts/run_tests.py -v         # 显示每个用例
+  python3 scripts/run_tests.py              # 全部套件（默认）
+  python3 scripts/run_tests.py -k auth      # 只跑主站里名称含 auth 的用例
+  python3 scripts/run_tests.py --suite mcp  # 只跑某个套件（main/utility/mcp）
+  python3 scripts/run_tests.py -v           # 显示失败堆栈与子进程输出
 
 设计：
   - 每个用例在独立的临时运行目录上起一个真实 HTTP 服务（随机端口），互不干扰
   - 只依赖标准库，不引入 pytest
-  - 覆盖：鉴权、密码策略、改密、token 重置、管理员权限、数据隔离、可见性、扩展字段不丢失
+  - utility / mcp 套件以子进程方式调用各自的测试文件，避免测试文件各写一份入口
 """
 import argparse
 import base64
@@ -2186,13 +2198,19 @@ def t_deploy_probe_alive(s):
 
 @case("部署托管探测：判据必须是 supervisorctl pid，不能再用全量 status 返回码")
 def t_deploy_probe_static(s):
+    # 0.8.0：判活/探针实现移到 shared/deploy_common.sh（两个 deploy.sh 共用一份），
+    # 所以静态断言同时检查「入口脚本」与「公共层」，语义仍是：
+    #   判活只认 supervisorctl pid、不用全量 status 返回码、纳管判断识别 no such process
     txt = (SCRIPTS / "deploy.sh").read_text(encoding="utf-8")
-    live = "\n".join(_live_lines(txt, ("#",)))
-    assert_true(re.search(r"sup\s+pid\s*>", live), "deploy.sh 缺少 `supervisorctl pid` 判活")
+    common = (ROOT / "shared" / "deploy_common.sh").read_text(encoding="utf-8")
+    live = "\n".join(_live_lines(txt, ("#",))) + "\n" + "\n".join(_live_lines(common, ("#",)))
+    assert_true(re.search(r"sup\s+pid\s*>", live), "缺少 `supervisorctl pid` 判活（deploy.sh / deploy_common.sh）")
     assert_true("sup_alive()" in live, "deploy.sh 缺少 sup_alive() 判活封装")
     assert_true("sup_prog_state()" in live, "deploy.sh 缺少 sup_prog_state() 纳管判断")
+    assert_true("dc_sup_alive" in common, "公共层缺少 dc_sup_alive 判活")
+    assert_true("dc_sup_prog_state" in common, "公共层缺少 dc_sup_prog_state 纳管判断")
     assert_true(not re.search(r"sup\s+status\s*>\s*/dev/null", live),
-                "deploy.sh 仍在用全量 `supervisorctl status` 的返回码判活（会因 STOPPED 程序误判）")
+                "仍在用全量 `supervisorctl status` 的返回码判活（会因 STOPPED 程序误判）")
     assert_true("no such process" in live, "纳管判断须识别 `no such process` 输出")
     # 两条回退提示必须能区分「没找到 supervisor」与「supervisord 没在跑」
     assert_true("没找到可执行的 supervisorctl" in txt, "缺少「找不到 supervisorctl」的回退提示")
@@ -2227,18 +2245,14 @@ def t_deploy_probe_no_ctl(s):
 
 
 # ---------------------------------------------------------------- 运行
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("-k", "--filter", default=None, help="只跑名称含此串的用例")
-    ap.add_argument("-v", "--verbose", action="store_true")
-    args = ap.parse_args()
-
-    selected = [(n, f) for n, f in CASES if not args.filter or args.filter in n]
+def run_main_suite(filter_kw, verbose):
+    """主站集成测试套件（原 run_tests.py 的 CASES）。返回 (通过数, 失败列表)。"""
+    selected = [(n, f) for n, f in CASES if not filter_kw or filter_kw in n]
     if not selected:
-        print(f"没有匹配的用例（filter={args.filter}）")
-        return 1
+        print(f"没有匹配的用例（filter={filter_kw}）")
+        return 0, [("筛选", RuntimeError(f"没有匹配的用例（filter={filter_kw}）"), "")]
 
-    print(f"ShoppingLog 测试：共 {len(selected)} 个用例\n")
+    print(f"[main] ShoppingLog 集成测试：共 {len(selected)} 个用例")
     passed, failed = 0, []
     t0 = time.time()
     for name, fn in selected:
@@ -2251,16 +2265,123 @@ def main():
             failed.append((name, e, traceback.format_exc()))
             print(f"  ✗ {name}")
             print(f"      {type(e).__name__}: {e}")
-            if args.verbose:
+            if verbose:
                 print(traceback.format_exc())
+    print(f"[main] 结果：{passed} 通过 / {len(failed)} 失败 / 共 {len(selected)}"
+          f"  用时 {time.time() - t0:.1f}s")
+    return passed, failed
 
-    dt = time.time() - t0
-    print(f"\n{'='*60}")
-    print(f"结果：{passed} 通过 / {len(failed)} 失败 / 共 {len(selected)}  用时 {dt:.1f}s")
-    if failed:
-        print("\n失败详情：")
-        for name, e, tb in failed:
+
+def _parse_counts(out):
+    """从子测试输出里解析 (通过数, 失败数)；解析不到就按「一个脚本算一例」。
+
+    兼容三种既有汇总格式：
+      - `通过 12 项，失败 0 项`              (test_bill_parser.py)
+      - `[test_db_backend] 通过 17 / 17`     (test_db_backend.py / test_mcp_protocol.py)
+      - 只有「全部通过」而无计数            (scripts/test_mcp.py)
+    """
+    if not out:
+        return 1, 0
+    m = re.search(r"通过\s*(\d+)\s*项，失败\s*(\d+)\s*项", out)
+    if m:
+        return int(m.group(1)), int(m.group(2))
+    m = re.search(r"通过\s*(\d+)\s*/\s*(\d+)", out)
+    if m:
+        got, total = int(m.group(1)), int(m.group(2))
+        return got, max(0, total - got)
+    return 1, 0
+
+
+def _run_subprocess(label, cmd, cwd, verbose):
+    """跑一个子测试文件；返回 (是否成功, 通过数, 失败数, 说明)。"""
+    print(f"\n[{label}] $ {' '.join(cmd)}")
+    try:
+        proc = subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True, timeout=1800)
+    except subprocess.TimeoutExpired:
+        print(f"[{label}] 超时（>1800s）")
+        return False, 0, 1, "超时"
+    out = proc.stdout or ""
+    tail = out.strip().splitlines()[-6:]
+    for line in tail:
+        print(f"  {line}")
+    got, nfail = _parse_counts(out)
+    if proc.returncode != 0:
+        if verbose or not tail:
+            print(out)
+            print(proc.stderr or "")
+        print(f"[{label}] 失败（退出码 {proc.returncode}）")
+        return False, got, max(nfail, 1), f"退出码 {proc.returncode}"
+    print(f"[{label}] 通过（{got} 项）")
+    return True, got, nfail, f"{got} 项通过"
+
+
+def run_utility_suite(verbose):
+    """水电费侧单测：账单解析 + 数据库后端（两个既有测试文件，不重复维护）。"""
+    ok_all, notes, tp, tf = True, [], 0, 0
+    for label, name in (("utility/test_bill_parser", "test_bill_parser.py"),
+                        ("utility/test_db_backend", "test_db_backend.py")):
+        ok, got, nfail, note = _run_subprocess(
+            label, [PY, str(ROOT / "utility" / "scripts" / name)], ROOT, verbose)
+        ok_all = ok_all and ok
+        tp += got
+        tf += nfail
+        notes.append(f"{name}: {note}")
+    return ok_all, tp, tf, "; ".join(notes)
+
+
+def run_mcp_suite(verbose):
+    """MCP 套件：协议层（进程内）+ stdio 端到端（临时目录起服务，不碰生产库）。"""
+    ok1, g1, f1, n1 = _run_subprocess(
+        "mcp/protocol", [PY, str(SCRIPTS / "test_mcp_protocol.py")], ROOT, verbose)
+    ok2, g2, f2, n2 = _run_subprocess(
+        "mcp/stdio-e2e", [PY, str(SCRIPTS / "test_mcp.py")], ROOT, verbose)
+    return (ok1 and ok2), g1 + g2, f1 + f2, f"protocol: {n1}; stdio-e2e: {n2}"
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("-k", "--filter", default=None, help="只跑主站里名称含此串的用例")
+    ap.add_argument("-v", "--verbose", action="store_true")
+    ap.add_argument("--suite", default="all",
+                    choices=["all", "main", "utility", "mcp"],
+                    help="只跑指定套件（默认 all）")
+    args = ap.parse_args()
+
+    want = args.suite
+    summary = []
+    total_pass, total_fail = 0, 0
+
+    if want in ("all", "main"):
+        passed, failed = run_main_suite(args.filter, args.verbose)
+        total_pass += passed
+        total_fail += len(failed)
+        summary.append(("main", passed, len(failed)))
+        main_failed = failed
+    else:
+        main_failed = []
+
+    if want in ("all", "utility"):
+        ok, tp, tf, note = run_utility_suite(args.verbose)
+        total_pass += tp
+        total_fail += tf
+        summary.append(("utility", tp, tf))
+
+    if want in ("all", "mcp"):
+        ok, tp, tf, note = run_mcp_suite(args.verbose)
+        total_pass += tp
+        total_fail += tf
+        summary.append(("mcp", tp, tf))
+
+    print("\n" + "=" * 60)
+    for name, p, f in summary:
+        print(f"  {name:<8} 通过 {p} / 失败 {f}")
+    print(f"  合计     {total_pass} 通过 / {total_fail} 失败")
+    if main_failed:
+        print("\n主站失败详情：")
+        for name, e, tb in main_failed:
             print(f"\n--- {name} ---\n{tb}")
+        return 1
+    if total_fail:
         return 1
     print("全部通过 ✓")
     return 0
