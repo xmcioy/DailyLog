@@ -5,6 +5,47 @@
 
 ---
 
+## 0.6.41（2026-12-14）
+
+**修：部署脚本误判「supervisor 不可用」，回退 double-fork 与 supervisord 抢 8787 端口**
+
+**根因：判活用的是全量 `supervisorctl status` 的返回码**
+
+- 只要主机上有一个程序处于 STOPPED（本机 `scan-9092` / `scanconf-9094` 长期 STOPPED），全量 `status`
+  就返回码 3，被脚本当成「supervisor 不可用」→ 每次部署都回退自己 double-fork 起进程，与 `supervisord`
+  托管的那一份抢 8787，出现两套托管。
+- 判活改为 `supervisorctl pid`（返回 0 即存活），再针对 `shoppinglog` 单独查 `status`：
+  - `alive` 且已纳管 → `supervisorctl restart shoppinglog`；
+  - `alive` 但未纳管 → `reread + update` 纳管后复查，仍未纳管则中止并提示检查 `conf.d/<PROG>.ini`；
+  - 只有「找不到 supervisorctl / 没有 supervisord.conf」或「supervisord 真没在跑」才走 double-fork。
+- 新增自检出口 `SHOPLOG_DEPLOY_PROBE=1`：只打印 `sup_mode=` / `prog_state=` 就退出，不重启、不 kill。
+
+**验证**
+
+- `bash -n scripts/deploy.sh` 通过；`python3 scripts/run_tests.py` **80 通过 / 0 失败**，其中新增 5 条「部署托管探测」
+  覆盖「其它程序 STOPPED 时仍判 alive」的回归用例。
+- 部署输出 `supervisor 托管中（shoppinglog 当前 RUNNING）` → `supervisorctl restart shoppinglog`，
+  线上 `/api/version` = 0.6.41；`lsof -tiTCP:8787` 仅一个进程且 PPID = supervisord，无双托管残留。
+
+## 0.6.40（2026-12-14）
+
+**改：访问模型改为传统网站式公开访问——页面与静态资源全部放行，数据仍按用户隔离**
+
+- 旧模型：未登录访问任何页面 / 静态资源一律 302 到 `login.html`，每新增一个免登录页面或静态目录都要在
+  nginx 补白名单。现改为传统网站形态：页面公开可看，未登录看到引导态并被告知注册，登录后只看自己的数据。
+- nginx：删除页面层 `auth_request` 与 `error_page 401 =302`，图片段匿名放行（含缓存头），`/data.js` 继续
+  返回 403；接口段不变——未登录仍返回 401 JSON。
+- 前端：`index.html`、`expiry.html` 取消 401/403 的整页跳转，改为顶部提示条 + 未登录引导态
+  （去登录 / 去注册 / 逛公开广场），列表为空态、KPI 归零；新增、设置、导出 CSV、勾选用完等写操作
+  未登录时只提示，不再跳转；退出登录与改密后同样切到未登录引导态。
+- 同步修订 `docs/nginx.shopping.conf.example` 与鉴权分层约定（页面层零拦截 / 接口层按用户强隔离）。
+
+**验证**
+
+- 线上实测 `/`、`/index.html`、`/login.html`、`/register.html`、`/public.html`、`/shared.js`、图片均 200；
+  `/data.js` 403；`/api/me`、`/api/items` 未登录 401 JSON。
+- `python3 scripts/run_tests.py` **75 通过 / 0 失败**，其中新增 3 条「公开访问模型」用例。
+
 ## 0.6.39（2026-11-29）
 
 **修：0.6.38 之后手机端仍报「图片太大，超过服务端上传限制」；并按需在上传前压缩大图**
