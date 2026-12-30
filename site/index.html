@@ -341,7 +341,10 @@ button.sm{padding:6px 12px;font-size:12px;border-radius:8px}
       <a class="btn" id="publicBtn" href="/public.html" target="_blank" rel="noopener">🌐 公开广场</a>
       <a class="btn" id="expiryBtn" href="/expiry.html" title="保质期到期提醒">⏰ 保质期提醒</a>
       <button class="btn solid" id="csvBtn">导出 CSV</button>
-      <button class="btn" id="settingsBtn">⚙️ 设置</button>
+      <!-- 0.7.2：可见的「⚙️ 设置」按钮已上移到全站统一顶栏；这里保留一个隐藏
+           的 #settingsBtn 作为顶栏的触发点（uni-nav 会 click 它打开设置弹窗），
+           这样既不会出现两个设置入口，也不用改 openSettings 的绑定逻辑。 -->
+      <button class="btn" id="settingsBtn" hidden style="display:none">设置</button>
       <button class="btn" id="themeBtn">🌙 深色模式</button>
     </div>
   </div>
@@ -563,7 +566,7 @@ button.sm{padding:6px 12px;font-size:12px;border-radius:8px}
       </div>
 
       <div class="modal-foot">
-        <button class="ghost" type="button" id="logoutBtn">退出登录</button>
+        <!-- 0.7.2：弹窗内的「退出登录」已移除 —— 全站只保留顶栏一个退出入口 -->
         <button class="primary" type="button" onclick="document.getElementById('settingsModal').classList.remove('on')">关闭</button>
       </div>
     </div>
@@ -1843,6 +1846,9 @@ function userAction(path,body){
   });
 }
 function logout(){
+  // 0.7.2：页面内的退出入口已移除，退出统一走顶栏（/uni-nav.js → POST /api/logout）。
+  // 这里保留函数是为了兼容可能的旧调用点；仍走同一服务端接口，绝不靠 JS 删 Cookie
+  // （HttpOnly，删不掉）。
   if(!confirm("确定退出登录吗？")) return;
   // Cookie 是 HttpOnly 的，JS 删不掉 —— 必须让服务端下发过期头，
   // 否则页面跳走了 Cookie 还在，一刷新又自动登录回来（这就是之前「退不出去」的原因）
@@ -1912,7 +1918,12 @@ document.getElementById("csvBtn").onclick=()=>{
 
 /* 0.1 多用户交互绑定 */
 document.getElementById("addBtn").onclick=openAddModal;
-document.getElementById("settingsBtn").onclick=openSettings;
+/* 0.7.2：设置入口在顶栏，但触发点仍是这个（隐藏的）#settingsBtn；
+   元素缺失时不能抛错，否则后面整段绑定都会中断。 */
+(function(){
+  const sb=document.getElementById("settingsBtn");
+  if(sb) sb.onclick=openSettings;
+})();
 document.getElementById("modalClose").onclick=()=>document.getElementById("itemModal").classList.remove("on");
 document.getElementById("settingsClose").onclick=()=>document.getElementById("settingsModal").classList.remove("on");
 document.getElementById("itemSave").onclick=submitItem;
@@ -1947,7 +1958,11 @@ document.getElementById("fRatingClear").onclick=()=>setRating(0);
 })();
 document.getElementById("manualBtn").onclick=()=>{ setEntryMode("new"); revealFields(); updateImgHint(); };
 document.getElementById("reuseSearch").oninput=()=>renderReuseList();
-document.getElementById("logoutBtn").onclick=logout;
+/* 0.7.2：#logoutBtn 已从设置弹窗移除（退出只在顶栏），判空后再绑定 */
+(function(){
+  const lb=document.getElementById("logoutBtn");
+  if(lb) lb.onclick=logout;
+})();
 document.getElementById("tokenCopyBtn").onclick=copyToken;
 document.getElementById("keyAddBtn").onclick=addKey;
 document.getElementById("pwdSaveBtn").onclick=savePassword;

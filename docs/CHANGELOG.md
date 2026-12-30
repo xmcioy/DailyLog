@@ -5,6 +5,76 @@
 
 ---
 
+## 0.7.2（2026-12-30）
+
+**全站一条顶栏：Tab + 用户信息 + 设置 + 登录/退出，页面里不再有第二套用户区**
+
+0.7.0 / 0.7.1 把用户与凭据统一了，但界面上还是各做各的：购物页有「设置 / 退出登录」，
+水电费页有自己的 `.userbar`（欢迎语 + 设置 + 退出表单），两边样式也不一样。
+0.7.2 把导航收敛成**一条全站顶栏**，所有页面共用 `site/uni-nav.js`。
+
+### 顶栏（`site/uni-nav.js`，绝对路径 `/uni-nav.js` 引入）
+
+- **左**：站点名 + 两个 Tab（购物记录 `/`、水电费 `/utility/`），当前 Tab 按
+  `location.pathname` 判断并高亮（`aria-current="page"`）。
+- **右**：`GET /api/me`（同域 Cookie）取当前用户。已登录显示 `display_name`（缺省回落
+  `username`）+「设置」+「退出登录」；未登录只显示一个「登录」，跳
+  `/login.html?next=<当前路径>`。**401 / 403 / 5xx / 网络失败一律按未登录渲染**，不弹窗、不报错。
+- **退出登录**：调主站 `POST /api/logout`（`credentials: same-origin`），成功后跳
+  `/login.html`。不再依赖 `/utility/logout`。
+- **设置**：购物 Tab 触发页面内 `#settingsBtn`（打开主站设置弹窗，元素不在则跳 `/`）；
+  水电费 Tab 直接跳 `/utility/settings.html`。
+- **移动端优先**：`≤600px` 隐藏站点名，Tab 与用户区同行不换行（用户名 `text-overflow: ellipsis`），
+  按钮统一 `36px` 触控高度；`≤360px` 连用户名也隐藏，只留 Tab + 设置 + 退出。
+- **深浅色**：浅色为默认白卡片；`html[data-theme="dark"]` 下切换深底浅字。
+- **层级**：`z-index: 40` —— 低于主站设置弹窗（95）/ 通用弹窗（90）/ toast（80），
+  高于页面内 sticky 工具条（20），弹窗不会被顶栏遮挡。
+- 只注入一条：已有 `#uniNav` 或脚本重复加载（`window.__uniNavLoaded`）都不再重复注入；
+  顶栏是独立节点，不接管页面自己的 header 内容。
+
+### 删除各页面重复的用户区
+
+- `utility/site/index.html`：整块 `.userbar`（欢迎语 / 当前用户 / 设置 / 退出表单）与相关样式删除；
+  header 从紫色渐变大色块改为**与购物站一致的浅色卡片风**（白底、细分割线、圆角），
+  保留标题、副标题与「＋ 上传账单」。`DATA.user` 回填处加了判空，元素不存在也不抛错。
+- `utility/site/settings.html`：删掉顶部「退出登录」链接（顶栏已有），页内「当前账号」与全部功能保留。
+- `site/index.html`：移除可见的「设置」按钮与设置弹窗内的「退出登录」按钮 —— 退出全站只剩顶栏一个入口。
+  `#settingsBtn` 以隐藏节点保留作为顶栏的触发点，`#logoutBtn` 删除。
+- `site/login.html` / `site/register.html`：只显示站点名与 Tab，不渲染右侧用户区
+  （避免未登录时出现指向自身的「登录」按钮）；`site/public.html`、`site/expiry.html` 按未登录态渲染。
+
+### 兼容与回归
+
+- 主站 `settingsBtn` / `logoutBtn` 绑定全部改为**取到才绑**，元素被删后不再抛
+  `Cannot set properties of null`。
+- 水电费前端 401 跳转仍指向 `/login.html?next=...`，没有回退成 `/utility/login.html`。
+- 服务端零改动（仅核对 `POST /api/logout` 的方法与响应）。
+
+### 验证（`docs/e2e/e2e_nav.py`，32 项全通过）
+
+方法：`seed_test_db.py` 从生产 MySQL **只读复制**出 SQLite 测试库 → 临时端口起两套后端
+（`18787` 主站 / `18099` 水电费）→ `docs/e2e/proxy.py` 模拟 nginx 单入口（`18088`）→
+headless Edge `--dump-dom` 取**执行完 JS 的真实 DOM**，再用同源 iframe 在浏览器内真实点击顶栏按钮。
+
+- 未登录：两个 Tab 顶栏都是「登录」，`href=/login.html?next=%2F`；`/utility/` 未登录访问
+  `302 → /login.html?next=%2Futility%2F`。
+- 登录后（真实 `POST /api/login` 拿 `shopping_token`）：两个 Tab 顶栏显示**同一个** `xmcioy`；
+  购物 Tab 的「设置」是 BUTTON、点击确实打开主站设置弹窗（`#settingsModal` 由 off 变 on）；
+  水电费 Tab 的「设置」是 `A → /utility/settings.html`。
+- 「退出登录」真实发出 `POST /api/logout`（same-origin），响应
+  `Set-Cookie: shopping_token=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`，之后 `/api/me` 回 401，
+  两个 Tab 都回到未登录态。
+- 一页两套用户区已消失：水电费页 `.userbar` 与「欢迎，」均无，渲染文本里「退出登录」只出现 1 次；
+  设置页保留「当前账号」；购物页无 `#logoutBtn`；重复加载脚本后 `#uniNav` 仍是 1 个。
+- 排版实测（同源 iframe 读 rect）：`375×760` 下站点名隐藏、Tab/用户名/设置/退出同一行且全部落在视口内，
+  两个按钮高 36px；`320` 宽下用户名让位、按钮仍可点；`1280` 宽下站点名可见、顶栏高 52px 单行。
+- 删除元素无残留裸引用（grep + 运行时无 TypeError）。
+
+报告：[docs/e2e-nav-0.7.2-report.json](e2e-nav-0.7.2-report.json)；截图：
+[docs/e2e-0.7.2-shots/](e2e-0.7.2-shots/)（375px 两 Tab、1280px 两 Tab）。
+
+---
+
 ## 0.7.1（2026-12-30）
 
 **全站一套 MCP / CLI 长期凭据：主站签发与吊销，水电费侧全部复用**

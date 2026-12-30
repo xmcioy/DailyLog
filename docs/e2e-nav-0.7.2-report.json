@@ -1,0 +1,266 @@
+{
+  "generated_at": "2026-12-30 20:46:50",
+  "host": "127.0.0.1:18088",
+  "browser": "Microsoft Edge",
+  "method": "headless Edge --dump-dom + 同源 iframe 真实点击",
+  "total": 32,
+  "passed": 32,
+  "results": [
+    {
+      "step": "A1",
+      "name": "未登录：购物 Tab 顶栏显示「登录」",
+      "expect": "data-uni-nav=\"guest\" 且按钮文案「登录」",
+      "actual": "tag=div text=登录",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "step": "A2",
+      "name": "未登录：登录按钮跳统一登录页并带 next",
+      "expect": "/login.html?next=%2F",
+      "actual": "/login.html?next=%2F",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "step": "A3",
+      "name": "未登录：顶栏不出现用户名/退出",
+      "expect": "无 name、无 logout",
+      "actual": "name=(无) logout=无",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "step": "A4",
+      "name": "未登录：公开广场顶栏显示「登录」",
+      "expect": "guest 态",
+      "actual": "guest=有",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "step": "A5",
+      "name": "登录页不渲染用户区（不会出现指向自身的登录按钮）",
+      "expect": "无 guest / login / user 节点，只有站点名",
+      "actual": "brand=有 guest=无",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "step": "A6",
+      "name": "注册页同样不渲染用户区",
+      "expect": "无 guest / login 节点",
+      "actual": "guest=无",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "step": "A7",
+      "name": "未登录访问水电费 Tab 被送去统一登录页",
+      "expect": "302 且 Location=/login.html?next=%2Futility%2F",
+      "actual": "302 /login.html?next=%2Futility%2F",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "step": "B1",
+      "name": "统一账号真实登录主站",
+      "expect": "200 且下发 shopping_token",
+      "actual": "200 cookie=有 user=xmcioy",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "step": "B2",
+      "name": "登录后：购物 Tab 顶栏显示用户名",
+      "expect": "data-uni-nav=name 文案 xmcioy",
+      "actual": "name='xmcioy'",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "step": "B3",
+      "name": "登录后：购物 Tab 顶栏有「设置」「退出登录」",
+      "expect": "settings=BUTTON, logout=BUTTON",
+      "actual": "settings=button logout=button",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "step": "B4",
+      "name": "登录后：购物 Tab 顶栏不再显示「登录」按钮",
+      "expect": "无 guest 节点",
+      "actual": "guest=无",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "step": "B5",
+      "name": "登录后：水电费 Tab 顶栏显示同一用户名",
+      "expect": "name=xmcioy",
+      "actual": "name='xmcioy'",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "step": "B6",
+      "name": "水电费 Tab：设置指向 /utility/settings.html",
+      "expect": "A 标签 href=/utility/settings.html",
+      "actual": "a /utility/settings.html",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "step": "B7",
+      "name": "水电费 Tab 旧用户区已移除（不会一页两套用户名）",
+      "expect": "无 .userbar、无「欢迎，」",
+      "actual": "userbar=无 欢迎=无",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "step": "B8",
+      "name": "水电费 Tab 顶部不再有第二个「退出登录」",
+      "expect": "「退出登录」出现 1 次（仅顶栏）",
+      "actual": "count=1",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "step": "B9",
+      "name": "水电费设置页：退出链接已移除、当前账号仍在",
+      "expect": "「退出登录」1 次且含「当前账号」",
+      "actual": "logout=1 whoami=有",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "step": "B10",
+      "name": "保质期页：顶栏显示用户名，页面无第二个退出入口",
+      "expect": "name=xmcioy 且「退出登录」1 次",
+      "actual": "name='xmcioy' logout=1",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "step": "C1",
+      "name": "购物页可见的「设置」按钮已收进顶栏",
+      "expect": "#settingsBtn 为隐藏节点（hidden + display:none）",
+      "actual": "hidden 属性=有",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "step": "C2",
+      "name": "购物页设置弹窗内不再有「退出登录」",
+      "expect": "无 id=logoutBtn",
+      "actual": "logoutBtn=无",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "step": "D1",
+      "name": "真实浏览器：顶栏「设置」点开主站设置弹窗",
+      "expect": "点击前 off、点击后 on",
+      "actual": "before=False after=True settingsTag=BUTTON err=",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "step": "D2",
+      "name": "真实浏览器：顶栏「退出登录」发出 POST /api/logout",
+      "expect": "POST /api/logout 且 same-origin",
+      "actual": "POST /api/logout cred=same-origin",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "step": "D3",
+      "name": "顶栏只注入一次（重复加载脚本不重复注入）",
+      "expect": "navCount=1 且重载后仍为 1",
+      "actual": "1 → 1",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "step": "D4",
+      "name": "真实浏览器：水电费 Tab 顶栏用户名与设置入口",
+      "expect": "name=xmcioy 且 settings=A 指向设置页",
+      "actual": "name='xmcioy' settingsTag=A err=",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "step": "D5",
+      "name": "375px 宽：Tab+用户名+设置+退出登录 全部在视口内，按钮触控 ≥36px",
+      "expect": "name/settings/logout 均 right ≤ 视口宽；两个按钮高度 ≥36px",
+      "actual": "vw=375 name=[186, 253, 68, 15, True] settings=[257, 299, 42, 36, True] logout=[303, 369, 66, 36, True] brandVisible=False",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "step": "D6",
+      "name": "320px 宽：站点名与用户名让位，设置/退出仍可点",
+      "expect": "brand 不可见、settings/logout 在视口内",
+      "actual": "vw=320 settings=[202, 244, 42, 36, True] logout=[248, 314, 66, 36, True] name=[0, 0, 0, 0, True]",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "step": "D7",
+      "name": "桌面 1280px：站点名可见、顶栏单行（高度 ≤60px）",
+      "expect": "brandVisible=True 且 navH ≤ 60",
+      "actual": "vw=1280 brandVisible=True navH=52",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "step": "E1",
+      "name": "POST /api/logout 下发过期 Cookie",
+      "expect": "200 且 Set-Cookie 含 shopping_token= 与 Max-Age=0",
+      "actual": "200 shopping_token=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "step": "E2",
+      "name": "清除后的 Cookie 不再被认可",
+      "expect": "401",
+      "actual": "401",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "step": "E3",
+      "name": "退出后购物 Tab 回到未登录态",
+      "expect": "guest 态 + 登录按钮",
+      "actual": "guest=有 text='登录'",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "step": "E4",
+      "name": "退出后另一 Tab（公开广场）同样未登录态",
+      "expect": "guest 态",
+      "actual": "guest=有",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "step": "F1",
+      "name": "已删除元素不再被脚本裸引用（grep 无报错风险）",
+      "expect": "无残留裸引用",
+      "actual": "全部已判空/已删除",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "step": "F2",
+      "name": "顶栏未登录跳转仍指向统一登录页",
+      "expect": "含 /login.html?next=",
+      "actual": "有",
+      "pass": true,
+      "note": ""
+    }
+  ]
+}

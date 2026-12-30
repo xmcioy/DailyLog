@@ -10,16 +10,20 @@
 *{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent;}
 body{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Helvetica Neue",sans-serif;
 background:var(--bg);color:var(--txt);padding-bottom:40px;}
-.header{background:linear-gradient(135deg,#4f46e5,#7c3aed);color:#fff;padding:20px 16px 50px;
-border-radius:0 0 28px 28px;}
-.header h1{font-size:20px;font-weight:700;}
-.header .sub{font-size:13px;opacity:.85;margin-top:4px;}
+/* 0.7.2：顶部改成与购物站一致的浅色卡片风（原有紫色渐变大色块退场），
+   用户区已上移到全站统一顶栏，这里只留标题、副标题与「上传账单」入口 */
+.header{background:var(--card);color:var(--txt);padding:16px 16px 26px;
+border-radius:0 0 20px 20px;border-bottom:1px solid var(--line);
+box-shadow:0 1px 6px rgba(0,0,0,.05);}
+.header-row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;}
+.header h1{font-size:19px;font-weight:700;color:var(--txt);}
+.header .sub{font-size:13px;color:var(--sub);margin-top:4px;}
 .family-tabs{display:flex;gap:8px;margin-top:14px;overflow-x:auto;scrollbar-width:none;}
 .family-tabs::-webkit-scrollbar{display:none;}
-.family-tab{flex-shrink:0;padding:8px 18px;border-radius:20px;background:rgba(255,255,255,.16);
-font-size:14px;color:#fff;cursor:pointer;border:none;transition:.2s;}
-.family-tab.active{background:#fff;color:#4f46e5;font-weight:600;}
-.container{max-width:720px;margin:-30px auto 0;padding:0 14px;}
+.family-tab{flex-shrink:0;padding:7px 16px;border-radius:20px;background:#f1f5f9;
+font-size:13.5px;color:var(--txt);cursor:pointer;border:1px solid var(--line);transition:.2s;}
+.family-tab.active{background:var(--accent);color:#fff;border-color:var(--accent);font-weight:600;}
+.container{max-width:720px;margin:-16px auto 0;padding:0 14px;}
 .stat-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:14px;}
 .stat{background:var(--card);border-radius:14px;padding:14px 10px;box-shadow:0 1px 4px rgba(0,0,0,.06);}
 .stat .dot{width:8px;height:8px;border-radius:50%;display:inline-block;margin-right:4px;}
@@ -93,18 +97,10 @@ background:#fff;color:var(--txt);font-size:13px;cursor:pointer;}
 .tier-k{color:var(--sub);}
 .tier-card b{color:#e11d48;}
 .foot{text-align:center;color:#9ca3af;font-size:11px;margin-top:20px;}
-.userbar{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:10px;}
-.userbar .who{font-size:13px;opacity:.95;}
-.userbar .who b{font-weight:700;}
-.userbar form{margin:0;}
-.logout-btn{background:rgba(255,255,255,.18);color:#fff;border:1px solid rgba(255,255,255,.35);
-border-radius:14px;padding:6px 14px;font-size:12px;cursor:pointer;transition:.2s;}
-.logout-btn:hover{background:rgba(255,255,255,.32);}
-.settings-btn{background:rgba(255,255,255,.18);color:#fff;border:1px solid rgba(255,255,255,.35);
-border-radius:14px;padding:6px 14px;font-size:12px;text-decoration:none;transition:.2s;}
-.settings-btn:hover{background:rgba(255,255,255,.32);}
-.upload-btn{background:rgba(255,255,255,.22);border:1px solid rgba(255,255,255,.45);color:#fff;padding:6px 14px;border-radius:999px;font-size:12px;cursor:pointer;text-decoration:none;transition:.2s;font-family:inherit;}
-.upload-btn:hover{background:rgba(255,255,255,.34);}
+.upload-btn{background:var(--accent);border:1px solid var(--accent);color:#fff;padding:8px 16px;
+border-radius:999px;font-size:13px;cursor:pointer;text-decoration:none;transition:.2s;
+font-family:inherit;flex:0 0 auto;}
+.upload-btn:hover{background:#4338ca;border-color:#4338ca;}
 .hidden{display:none !important;}
 .modal-mask{position:fixed;inset:0;background:rgba(15,23,42,.55);display:none;align-items:flex-start;justify-content:center;z-index:50;overflow:auto;padding:24px 12px;}
 .modal-mask.show{display:flex;}
@@ -133,14 +129,15 @@ border-radius:14px;padding:6px 14px;font-size:12px;text-decoration:none;transiti
 <script src="/uni-nav.js" defer></script>
 
 <div class="header">
-  <h1>家庭水电气账单</h1>
-  <div class="sub">每月用水 / 用电 / 燃气用量与费用记录</div>
-  <div class="userbar">
-    <span class="who" id="userBar">欢迎，<b id="curUser">-</b></span>
+  <div class="header-row">
+    <div>
+      <h1>家庭水电气账单</h1>
+      <div class="sub">每月用水 / 用电 / 燃气用量与费用记录</div>
+    </div>
     <button class="upload-btn" type="button" onclick="openUpload()">＋ 上传账单</button>
-    <a class="settings-btn" href="/utility/settings.html">设置</a>
-    <form action="/utility/logout" method="post"><button class="logout-btn" type="submit">退出登录</button></form>
   </div>
+  <!-- 0.7.2：原来的「欢迎，xxx / 设置 / 退出登录」用户区已移除，
+       统一由顶栏（/uni-nav.js）提供，避免一页两套用户名与两个退出入口 -->
   <div class="family-tabs" id="familyTabs"></div>
 </div>
 
@@ -278,9 +275,15 @@ border-radius:14px;padding:6px 14px;font-size:12px;text-decoration:none;transiti
 <script src="vendor/echarts.min.js"></script>
 <script>
 const DATA = window.UTILITY_DATA || {families:[], bills:[]};
-if (DATA.user && DATA.user.username){
-  document.getElementById("curUser").textContent = DATA.user.display_name || DATA.user.username;
-}
+/* 0.7.2：页面内不再有 #curUser（用户区已上移到统一顶栏），这里判空后再写，
+   避免元素被删掉后脚本抛 TypeError 中断后续初始化。 */
+(function(){
+  const u = DATA.user || {};
+  const box = document.getElementById("curUser");
+  if (box && (u.display_name || u.username)) {
+    box.textContent = u.display_name || u.username;
+  }
+})();
 
 // ================= 上传账单（0.5.2：入口在首页，与设置页无关） =================
 const $ = id => document.getElementById(id);

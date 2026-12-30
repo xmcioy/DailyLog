@@ -1,10 +1,14 @@
 # ShoppingLog
 
-**Current version: v0.7.0**
+**Current version: v0.7.2**
 
 One site, two tabs: **shopping log** (`/`) and **utilities** (`/utility/`). Two backends, two databases,
 one **shared user base and a single login session** — log in once with the same username and password,
 both tabs work.
+
+There is exactly **one global top bar** (`site/uni-nav.js`, loaded as `/uni-nav.js`): site name plus both
+tabs on the left, current user plus "设置" / "退出登录" on the right (only a "登录" button when signed out).
+No page duplicates that user area any more, so logging out has exactly one entry point — the top bar.
 
 中文: [README.md](README.md)
 

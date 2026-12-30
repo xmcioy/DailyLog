@@ -15,6 +15,13 @@ from pathlib import Path
 
 UP_UTIL = ("127.0.0.1", 18099)
 UP_SHOP = ("127.0.0.1", 18787)
+
+# ---- 仅端到端测试用（生产部署永远不会加载本文件） ----
+# E2E_ALLOW_LOGIN_SHIM=1 时提供 /__e2e/login：直接下发 shopping_token Cookie，
+# 让无头浏览器能在「已登录」状态下渲染页面，而不必在脚本里塞真实口令。
+# E2E_HARNESS_DIR 指向临时目录，用于提供 /__e2e/*.html 断言页面。
+SHIM_ON = os.environ.get("E2E_ALLOW_LOGIN_SHIM") == "1"
+HARNESS_DIR = Path(os.environ["E2E_HARNESS_DIR"]) if os.environ.get("E2E_HARNESS_DIR") else None
 SITE_DIR = Path(os.environ.get("REPO_ROOT") or Path(__file__).resolve().parents[2]) / "site"   # 模拟 nginx root
 HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
        "te", "trailers", "transfer-encoding", "upgrade", "host", "content-length"}
@@ -53,7 +60,54 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(data)
         return True
 
+    def _serve_harness(self):
+        """提供测试断言页（仅 E2E_HARNESS_DIR 下，路径必须 /__e2e/ 开头）。"""
+        if HARNESS_DIR is None:
+            return False
+        rel = self.path.split("?", 1)[0]
+        if not rel.startswith("/__e2e/"):
+            return False
+        target = (HARNESS_DIR / rel[len("/__e2e/"):]).resolve()
+        if not str(target).startswith(str(HARNESS_DIR.resolve())) or not target.is_file():
+            return False
+        data = target.read_bytes()
+        self.send_response_only(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+        return True
+
+    def _login_shim(self):
+        """测试用登录垫片：GET /__e2e/login?token=<t>&next=/ 种 Cookie 后 302。"""
+        if not SHIM_ON:
+            return False
+        from urllib.parse import parse_qs, quote, urlparse
+        u = urlparse(self.path)
+        if u.path != "/__e2e/login":
+            return False
+        q = parse_qs(u.query)
+        token = (q.get("token") or [""])[0]
+        nxt = (q.get("next") or ["/"])[0] or "/"
+        if not nxt.startswith("/") or nxt.startswith("//"):
+            nxt = "/"
+        self.send_response_only(302)
+        self.send_header("Location", nxt)
+        if token:
+            self.send_header("Set-Cookie",
+                             f"shopping_token={token}; Path=/; HttpOnly; SameSite=Lax")
+        else:
+            self.send_header("Set-Cookie",
+                             "shopping_token=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+        return True
+
     def _proxy(self):
+        if self.command in ("GET", "HEAD") and self._login_shim():
+            return
+        if self.command in ("GET", "HEAD") and self._serve_harness():
+            return
         if self.command in ("GET", "HEAD") and not self.path.startswith(("/api/", "/utility")):
             if self._serve_static():
                 return
