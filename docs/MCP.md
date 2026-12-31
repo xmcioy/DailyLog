@@ -4,7 +4,7 @@
 
 - 购物记录工具组 → `/api/mcp`
 - 水电费账单工具组 → `/utility/api/mcp`
-- 两边的 Key 是**同一把**（`shoppinglog.mcp_apikeys`），任一 Tab 新增/吊销即时对两边生效。
+- 两边的 Key 是**同一把**（`dailylog.user_mcp_apikeys`），任一 Tab 新增/吊销即时对两边生效。
 
 协议实现只有一份：`shared/mcp_core.py`（0.8.0 把原来 707 行 + 157 行两份 JSON-RPC 骨架合并）。
 两个服务的 `mcp_server.py` / `mcp_tools.py` 现在只保留**工具注册表**。
@@ -43,7 +43,7 @@ curl -s -b cookie.txt -H 'Content-Type: application/json' \
 ```
 
 - 格式：UUID4 带连字符，例如 `5f0c3a0e-1d2b-4c8a-9f77-2b1c9e5a4d10`。
-- 存储：`shoppinglog.mcp_apikeys`（`user_id` / `name` / `api_key` / `is_active` / `created_at` / `last_used`）；
+- 存储：`dailylog.user_mcp_apikeys`（`user_id` / `name` / `api_key` / `is_active` / `created_at` / `last_used`）；
   老库没有该表时回落 `users.apikey`。
 - 吊销：`POST /api/apikeys/delete`。主站吊销后会回环 `POST /api/internal/purge-apikey-cache`
   通知水电费侧清掉 60s 正向缓存 —— 这是唯一的一致性链路，**不要删**。
@@ -82,7 +82,7 @@ stdio 与 HTTP 两种接法都支持。HTTP 只需换 base URL，其余一致。
 ```json
 {
   "mcpServers": {
-    "utilitylog-stdio": {
+    "dailylog-util": {
       "command": "<PYTHON>",
       "args": ["<REPO>/utility/scripts/mcp_server.py"],
       "env": { "UL_APP_DIR": "<UTILITY_RUN_DIR>", "UL_BACKEND": "mysql" }

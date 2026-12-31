@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""UtilityLog MCP 服务（stdio 传输，零依赖）
+"""DailyLog 水电费 MCP 服务（dailylog-util，stdio/HTTP 双传输，零依赖）
 
 让 AI 技能通过 MCP（Model Context Protocol）调用账单录入/查询能力，
 而不是让 AI 直接拼 shell 命令。这样：
@@ -21,25 +21,28 @@
       "dailylog-util": {
         "command": "python3",
         "args": ["/path/to/scripts/mcp_server.py"],
-        "env": {"UL_APP_DIR": "/path/to/runtime", "UL_USER": "your-username"}
+        "env": {"UL_APP_DIR": "/path/to/dailylog/util", "UL_USER": "your-username"}
       }
     }
   }
 
-HTTP 远程配置（同一份工具，走 nginx :8089 → auth_server /mcp）：
+HTTP 远程配置（同一份工具，单入口 nginx 8088 → dailylog-util 8099 的 /utility/api/mcp；
+也可直连 http://127.0.0.1:8099/api/mcp）：
   {
     "mcpServers": {
       "dailylog-util": {
-        "url": "https://<your-domain>/mcp",
+        "url": "https://<your-domain>/utility/api/mcp",
         "headers": {"Authorization": "Bearer <API Key>"}
       }
     }
   }
-  API Key 在网页「设置」里重置获得（scope='api'，长期有效）。
+  API Key 由 dailylog-auth 签发并落 dailylog.user_mcp_apikeys（全站一套，购物与账单共用），
+  网页「设置」→ API Key 新建/吊销。
 
-环境变量：
-  UL_APP_DIR      运行目录（数据库所在），同 CLI
-  UL_BACKEND      sqlite | mysql，同 CLI
+环境变量（本文件沿用 UL_* 兼容名；服务由 supervisor 注入 DAILYLOG_UTIL_*，
+auth_server 会映射到 APP_DIR，stdio 直连时请直接给下面前三项）：
+  UL_APP_DIR      运行目录（数据库所在），生产为 /Users/meria/myapp/dailylog/util，同 CLI
+  UL_BACKEND      sqlite | mysql，同 CLI（生产 mysql）
   UL_USER         默认操作用户（工具参数 user 可覆盖；HTTP 通道下被
                   已认证用户强制覆盖，防止越权指定他人）
 """

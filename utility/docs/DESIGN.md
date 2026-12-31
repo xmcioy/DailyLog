@@ -53,7 +53,7 @@ UtilityLog 是一个**家庭水电气账单记录与展示系统**：用户把�
 目录分离（0.3 起）：
 
 - **源码**：`~/project/DailyLog/utility`（0.7.0 起并入 ShoppingLog monorepo；独立仓库已删除，git 历史通过 subtree 保留在主仓库）。
-- **运行目录** `~/myapp/utilitylog`：数据库、图片、日志、真实配置（auth_config.json / db_config.json / .auth_tokens.json 等），全部 gitignore，不入库。
+- **运行目录** `~/myapp/dailylog/util`：数据库、图片、日志、真实配置（auth_config.json / db_config.json / .auth_tokens.json 等），全部 gitignore，不入库。
 - 路径由环境变量 `UL_APP_DIR`（或回退 `UL_ROOT` / 仓库根）解析，保持默认值可回退。
 
 ### 1.2 演进目标（0.2+，多用户）
