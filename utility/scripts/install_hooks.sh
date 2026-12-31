@@ -35,7 +35,7 @@ if [ -d "$REPO_ROOT/.git" ]; then
 fi
 
 # 安装到运行目录的 .git/hooks（若运行目录也是 git 仓库）
-APP_DIR="${UL_APP_DIR:-$HOME/myapp/utilitylog}"
+APP_DIR="${UL_APP_DIR:-$HOME/myapp/dailylog/util}"
 if [ -d "$APP_DIR/.git" ] && [ "$APP_DIR/.git" != "$REPO_ROOT/.git" ]; then
     install_hook "$APP_DIR/.git"
     installed=1

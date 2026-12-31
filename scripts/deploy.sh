@@ -2,7 +2,7 @@
 # =============================================================================
 # ShoppingLog 一键部署/升级脚本
 #   程序源码: $HOME/project/DailyLog   （git 仓库，仅代码与文档）
-#   运行数据: $HOME/myapp/shoppinglog     （配置/数据库/图片/日志，升级不触碰）
+#   运行数据: $HOME/myapp/dailylog/shop   （配置/数据库/图片/日志，升级不触碰）
 #
 # 用法:
 #   bash scripts/deploy.sh                升级（默认）：拉取后重启本地服务，数据不动
@@ -12,7 +12,7 @@
 #
 # 环境变量（可选）:
 #   SHOPLOG_SRC      源码目录    默认 $HOME/project/DailyLog
-#   SHOPLOG_APP      运行目录    默认 $HOME/myapp/shoppinglog
+#   SHOPLOG_APP      运行目录    默认 $HOME/myapp/dailylog/shop
 #   SHOPLOG_PORT     服务端口    默认 8787
 #   SHOPLOG_PY       解释器路径  默认 PATH 上的 python3（MySQL 模式必须装 pymysql）
 #   MYSQL_ROOT_PASS  MySQL root 密码（仅 --init-db 需要）
@@ -26,7 +26,7 @@ _DEPLOY_SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DC_TAG="deploy"
 
 SRC="${SHOPLOG_SRC:-$HOME/project/DailyLog}"
-APP="${SHOPLOG_APP:-$HOME/myapp/shoppinglog}"
+APP="${SHOPLOG_APP:-$HOME/myapp/dailylog/shop}"
 PORT="${SHOPLOG_PORT:-8787}"
 PY="${SHOPLOG_PY:-$(command -v python3 || echo python3)}"
 
@@ -133,7 +133,8 @@ log "升级部署: 重启服务 (port $PORT)"
 LABEL="com.meria.shoppinglog"
 DOMAIN="gui/$(id -u)"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
-PROG="shoppinglog"
+PROG="${DAILYLOG_SHOP_PROG:-dailylog-shop}"
+AUTH_PROG="${DAILYLOG_AUTH_PROG:-dailylog-auth}"
 SUP_CONF="${SHOPLOG_SUPERVISOR_CONF:-$HOME/myapp/supervisor/supervisord.conf}"
 SUP_CTL="${SHOPLOG_SUPERVISOR_CTL:-}"
 mkdir -p "$APP/logs"
@@ -213,6 +214,23 @@ else
   sleep 2
   if [ -f "$PLIST" ]; then
     log "提示: 检测到 ${PLIST}，本机已改用 supervisord 托管，$PLIST 可以删掉避免两套托管打架"
+  fi
+fi
+
+# 同一份代码的另一个角色进程（dailylog-auth）也要重启，否则用户体系仍跑旧代码：
+# 两个 program 都执行 scripts/server.py，只是 DAILYLOG_ROLE 不同。
+if [ "$SUP_MODE" = "alive" ]; then
+  AUTH_STATE="$(dc_sup_prog_state "$AUTH_PROG" || true)"
+  if [ -n "$AUTH_STATE" ]; then
+    log "同步重启 ${AUTH_PROG}（当前 ${AUTH_STATE}）"
+    sup restart "$AUTH_PROG" >/dev/null 2>&1 || log "WARN: ${AUTH_PROG} 重启返回非 0（可能还在启动）"
+    if dc_wait_http_code 8786 "/api/me" 401 20 1; then
+      log "${AUTH_PROG} 已就绪（/api/me -> 401）"
+    else
+      log "WARN: ${AUTH_PROG} 重启后 /api/me 未按预期返回 401"
+    fi
+  else
+    log "提示: ${AUTH_PROG} 未纳管，跳过同步重启"
   fi
 fi
 

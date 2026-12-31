@@ -15,12 +15,12 @@
 # 两者都遵守同一约定 —— 服务必须真的可用，而不是假装可用。
 #
 # 安装（本机终端执行一次）：
-#   (crontab -l 2>/dev/null; echo '*/2 * * * * $HOME/myapp/utilitylog/scripts/ensure_service.sh >> /tmp/ul_watchdog.log 2>&1') | crontab -
+#   (crontab -l 2>/dev/null; echo '*/2 * * * * $HOME/project/DailyLog/utility/scripts/ensure_service.sh >> /tmp/ul_watchdog.log 2>&1') | crontab -
 # 查看：crontab -l | grep ensure_service
 # ============================================================
 set -u
 
-APP_DIR="${UL_APP_DIR:-$HOME/myapp/utilitylog}"
+APP_DIR="${UL_APP_DIR:-$HOME/myapp/dailylog/util}"
 PORT="${UL_AUTH_PORT:-8099}"
 LOG="$APP_DIR/auth_server.log"
 PIDFILE="$APP_DIR/.auth_server.pid"
@@ -99,7 +99,7 @@ cd "$APP_DIR" || { echo "[watchdog $(stamp)] 运行目录不存在: $APP_DIR" >>
 UL_APP_DIR="$APP_DIR" UL_BACKEND="${UL_BACKEND:-mysql}" UL_PYTHON="$PY" "$PY" - <<'PY'
 import os
 
-app_dir = os.environ.get("UL_APP_DIR", os.path.expanduser("~/myapp/utilitylog"))
+app_dir = os.environ.get("UL_APP_DIR", os.path.expanduser("~/myapp/dailylog/util"))
 log = os.path.join(app_dir, "auth_server.log")
 pidfile = os.path.join(app_dir, ".auth_server.pid")
 

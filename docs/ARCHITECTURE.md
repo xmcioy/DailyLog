@@ -20,19 +20,27 @@ AIGC:
                      └──────────────────────────────────────────────────────────────┘
                                     │                              │
                     ┌───────────────▼────────────┐   ┌─────────────▼──────────────┐
-                    │  shoppinglog  8787         │   │  utilitylog  8099          │
+                    │  dailylog-shop  8787       │   │  dailylog-util  8099       │
                     │  scripts/server.py         │   │  utility/auth_server.py    │
-                    │  ── 购物记录 + 统一认证源 ──│   │  ── /utility 网关 + 账单 ──│
+                    │  ROLE=shop                 │   │                            │
+                    │  ── 购物记录 + 业务端点 ───│   │  ── /utility 网关 + 账单 ──│
                     └───────────────┬────────────┘   └─────────────┬──────────────┘
                                     │ 回环 HTTP（X-Internal-Token）│
                                     └──────────────┬──────────────┘
+                                                   ▼
+                    ┌─────────────────────────────────────────────────────────────┐
+                    │                  dailylog-auth  8786                        │
+                    │  ROLE=auth：注册/登录/会话校验/密码/API Key/系统设置        │
+                    └──────────────────────────────┬──────────────────────────────┘
                                                    │
                     ┌──────────────────────────────▼───────────────────────────────┐
-                    │                     shared/  （0.8.0 公共层）                 │
+                    │                     shared/  （公共层）                       │
                     │ auth  http  db  config  mcp_core  deploy_common.sh           │
-                    └──────────────┬──────────────────────────┬────────────────────┘
-                                   │                          │
-                        shoppinglog 库（唯一用户源）    utilitylog 库（账单业务）
+                    └──────────────────────────────┬───────────────────────────────┘
+                                                   │
+                    ┌──────────────────────────────▼───────────────────────────────┐
+                    │   单库 dailylog：user_*  │  shop_*  │  util_*（后续 trip_*）   │
+                    └──────────────────────────────────────────────────────────────┘
 ```
 
 ---
@@ -43,7 +51,7 @@ AIGC:
 
 | 路径 | 职责 |
 |---|---|
-| `scripts/server.py` | 唯一的 HTTP 入口：页面 + `/api/*` + `/api/mcp`；同时是**全站唯一认证源** |
+| `scripts/server.py` | 唯一后端入口，按 `DAILYLOG_ROLE=all\|auth\|shop` 分发；shop 角色提供页面 + `/api/*` + `/api/mcp`，用户体系端点反代给 auth |
 | `scripts/mcp_tools.py` | 购物组工具注册表（`TOOLS` / `HANDLERS`），协议交给 `shared.mcp_core` |
 | `scripts/db.py` | 数据库连接薄封装，转发到 `shared.db`（`row_mode="wrap"`） |
 | `scripts/version.py` | 版本号唯一来源：读仓库根 `VERSION` |
@@ -51,7 +59,7 @@ AIGC:
 | `scripts/run_tests.py` | **统一测试入口**（main / utility / mcp 三套件） |
 | `site/` | 静态页面；`uni-nav.js` 是全站唯一顶栏（Tab + 用户 + 退出） |
 
-### 1.2 水电费（`utility/`，原 UtilityLog monorepo 迁入）
+### 1.2 水电费（`utility/`，原 UtilityLog monorepo 迁入，现以 `dailylog-util` 角色运行）
 
 | 路径 | 职责 |
 |---|---|
@@ -79,13 +87,15 @@ AIGC:
 
 ---
 
-## 2. 为什么保留双进程
+## 2. 为什么拆三个进程
 
-`shared/` 已经把代码收敛成一份，进程仍然是两个。这不是没做完，而是三个硬约束决定的：
+`shared/` 已经把代码收敛成一份，进程仍然是三个（0.8.10 起从两个拆成三个，把用户体系独立出来）。
+这不是没做完，而是三个硬约束决定的：
 
-1. **库权限隔离**。水电费进程用 MySQL 账号 `ul_app`，该账号**没有** `shoppinglog` 库的任何权限，
-   连 `SELECT` 都不行。它要校验用户只能走回环 HTTP 去问主站。若合成一个进程，
-   就得给同一份进程同时持有两库权限，等于把「谁能读写用户表」这条边界拆掉。
+1. **库权限隔离**。三个 MySQL 账号按表前缀逐表授权：`dailylog_auth` 只写 `user_*`、
+   `dailylog_shop` 只写 `shop_*`、`dailylog_util` 只写 `util_*`，跨前缀最多 `SELECT`。
+   业务进程要校验会话与长期凭据，只能走回环 HTTP 去问 auth。若合成一个进程，
+   就得让同一份进程同时持有三类写权限，等于把「谁能读写用户表」这条边界拆掉。
 2. **PDF 解析的 CPU 隔离**。账单导入要在本机解析 PDF（`bill_parser` + `pdf_*`），
    是典型的 CPU 密集长任务。放在同一个进程里会和购物页的请求抢 GIL：
    一次大账单导入就能让页面卡住。分进程后最多是水电费 Tab 慢，购物 Tab 不受影响。
@@ -101,29 +111,36 @@ AIGC:
 
 ## 3. 数据边界
 
-| 库 | 内容 | 谁能写 |
+单库 `dailylog`，按表前缀分区；前缀即权限边界（详见 [MYSQL.md](MYSQL.md)）。
+
+| 前缀 | 表 | 谁能写 |
 |---|---|---|
-| `shoppinglog` | `users`（**唯一用户源**）、`mcp_apikeys`、`items` / `purchases` / 扩展表、`user_settings`、`unified_users`（镜像） | 主站进程 |
-| `utilitylog` | `families`、`bills_*`、`user_settings`、`unified_users`（镜像） | 水电费进程 |
-| `utilitylog` 的 `mcp_apikeys` / `api_tokens(scope='api')` | 历史留档，**不参与鉴权** | 无（0.7.1 起不再读） |
+| `user_` | `user_users`（**唯一用户源**）、`user_settings`、`user_system_settings`、`user_mcp_apikeys`、`user_imported_apikeys` | `dailylog-auth` |
+| `shop_` | `shop_items`、`shop_purchases`、`shop_settings`、`shop_<品类>_items` ×5 | `dailylog-shop` |
+| `util_` | `util_families`、`util_family_members`、`util_bills_{water,electric,gas}`、`util_bill_tiers`、`util_unified_users`（映射缓存）、`util_unified_user_migrations`（台账） | `dailylog-util` |
+| `trip_`（预留） | 旅游记录 | 未来的 `dailylog-trip` |
 
 不变式：
 
-- 用户名密码只在 `shoppinglog.users`。水电费库里的 `unified_users` 是镜像（`id` = 主站 `users.id`），
-  靠登录成功后幂等 upsert 保持同步，**不是第二真相源**。
-- 长期凭据只有 `shoppinglog.mcp_apikeys` + `users.apikey` 回落。
-- Cookie 只有 `shopping_token`（`Path=/`），历史 `ul_token` 仅在登出时被清除。
+- 用户名密码只在 `user_users`。`util_unified_users` 是水电费的 `id ↔ username` 缓存
+  （`id` = `user_users.id`），登录成功后幂等 upsert，**不是第二真相源**。
+  它放 `util_` 前缀而不是 `user_`，正是为了让 util 账号不必持有用户表写权限。
+- 长期凭据只有 `user_mcp_apikeys` + `users.apikey` 回落。
+- Cookie 只有 `dailylog_token`（`Path=/`），历史 `shopping_token` / `ul_token` 仅在登出时被清除。
+- 结构变更（DDL）不经过任何业务账号，统一走 `scripts/dailylog_migrate.py`。
 
 ---
 
 ## 4. 桥接方式（跨进程但不跨权限）
 
 ```
-utility/auth_server.py ──(127.0.0.1)──► shoppinglog:8787
-    GET  /api/me                  Cookie / Bearer → 当前用户
+dailylog-shop / dailylog-util ──(127.0.0.1)──► dailylog-auth:8786
+    GET  /api/me                   Cookie / Bearer → 当前用户（business 侧反代）
+    POST /api/login · /api/logout  登录 / 登出（下发 dailylog_token）
     POST /api/auth/verify-password 登录校验
     POST /api/auth/verify-apikey   Bearer 长期凭据校验（60s 正向缓存）
-    POST /api/internal/mcp-key    MCP Key 导入（水电费侧读不到主站表）
+    POST /api/internal/mcp-key     MCP Key 导入（业务侧读不到 user_mcp_apikeys 写权限）
+    GET  /api/settings · /api/apikeys* 统一设置与凭据（业务侧反代，前端路径不变）
 ```
 
 - 只允许**回环来源**（`127.0.0.1` / `::1`）+ 请求头 `X-Internal-Token` 与共享密钥比较（`shared.auth.internal_guard`）。
@@ -139,13 +156,14 @@ utility/auth_server.py ──(127.0.0.1)──► shoppinglog:8787
 | 场景 | 命令 | 说明 |
 |---|---|---|
 | 部署/升级两侧 | `bash scripts/deploy_all.sh` | 主站先、水电费后；各自部署完做健康检查；`--check-only` 只体检 |
-| 重启 | `bash scripts/restart.sh [shoppinglog\|utilitylog] [--no-wait]` | 默认两侧按序重启 |
+| 重启 | `bash scripts/restart.sh [dailylog-auth\|dailylog-shop\|dailylog-util] [--no-wait]` | 默认三个按序重启（兼容旧名 shoppinglog / utilitylog） |
 | 看状态 | `bash scripts/status.sh [--json]` | 版本 / supervisord / 端口 / 两 Tab / HEAD / MCP 四端点冒烟 |
 | 测试 | `python3 scripts/run_tests.py [--suite all\|main\|utility\|mcp] [-k 关键词]` | 一条命令跑全部套件 |
 | 旧习惯 | `bash scripts/deploy.sh`、`bash utility/scripts/deploy.sh upgrade` | 保留，改为薄封装调用公共逻辑 |
 
-进程托管模板（字段风格已对齐）：`docs/supervisor.shoppinglog.ini.example`、
-`docs/supervisor.utilitylog.ini.example`。两者是**两个 program**，上线时分别 `reread`/`update`。
+进程托管模板（字段风格已对齐）：`docs/supervisor.dailylog-auth.ini.example`、
+`docs/supervisor.dailylog-shop.ini.example`、`docs/supervisor.dailylog-util.ini.example`。
+三者是**三个 program**，上线时 `reread` + `update` 一次纳管。
 
 ---
 

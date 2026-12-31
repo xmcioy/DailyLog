@@ -18,7 +18,7 @@
 set -euo pipefail
 
 SRC="${SHOPLOG_SRC:-$HOME/project/DailyLog}"
-APP="${SHOPLOG_APP:-$HOME/myapp/shoppinglog}"
+APP="${SHOPLOG_APP:-$HOME/myapp/dailylog/shop}"
 PORT="${SHOPLOG_PORT:-8787}"
 LABEL="com.meria.shoppinglog"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"

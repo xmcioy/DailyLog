@@ -2,7 +2,7 @@
 # =============================================================================
 # 两个服务的只读状态巡检（0.8.0）
 #
-# 以前查状态要分别跑：supervisorctl status shoppinglog / utilitylog、curl 两个端口、
+# 以前查状态要分别跑：supervisorctl status dailylog-shop / dailylog-util、curl 两个端口、
 # 再手工 curl 一次 MCP —— 而且「到底哪一站是旧版本」经常没人确认。
 # 本脚本只读（不 restart、不 kill、不写任何文件），一条命令给出全貌：
 #
@@ -42,10 +42,10 @@ sup_pid()   { dc_sup pid "$1" 2>/dev/null || echo ""; }
 port_bool() { dc_port_listening "$1" && echo true || echo false; }
 http_code() { curl -s -o /dev/null -m 3 -w '%{http_code}' "$1" 2>/dev/null || echo 000; }
 
-SHOP_STATE="$(sup_state shoppinglog || true)"
-UTIL_STATE="$(sup_state utilitylog || true)"
-SHOP_PID="$(sup_pid shoppinglog || true)"
-UTIL_PID="$(sup_pid utilitylog || true)"
+SHOP_STATE="$(sup_state dailylog-shop || true)"
+UTIL_STATE="$(sup_state dailylog-util || true)"
+SHOP_PID="$(sup_pid dailylog-shop || true)"
+UTIL_PID="$(sup_pid dailylog-util || true)"
 
 SHOP_VER="$(dc_json_field "$(curl -s -m 3 "http://127.0.0.1:${SHOP_PORT}/api/version" 2>/dev/null || true)" version "$PY")"
 WEB_VER="$(dc_json_field "$(curl -s -m 3 "http://127.0.0.1:${WEB_PORT}/api/version" 2>/dev/null || true)" version "$PY")"
@@ -90,8 +90,8 @@ import json, sys
 print(json.dumps({
     "source_version": a,
     "service": {
-        "shoppinglog": {"supervisor": shop_state, "pid": shop_pid, "port": int(p_shop), "listening": l_shop == "true"},
-        "utilitylog": {"supervisor": util_state, "pid": util_pid, "port": int(p_util), "listening": l_util == "true"},
+        "dailylog-shop": {"supervisor": shop_state, "pid": shop_pid, "port": int(p_shop), "listening": l_shop == "true"},
+        "dailylog-util": {"supervisor": util_state, "pid": util_pid, "port": int(p_util), "listening": l_util == "true"},
     },
     "entry": {
         "web_port": int(p_web), "listening": l_web == "true",
@@ -117,8 +117,8 @@ fi
 
 echo "=== supervisord ==="
 echo "  supervisord        : $(dc_sup_mode)（conf=$(dc_sup_conf)）"
-echo "  shoppinglog        : ${SHOP_STATE:-<未纳管>} pid=${SHOP_PID:-?} port=${SHOP_PORT} $(port_bool "$SHOP_PORT")"
-echo "  utilitylog         : ${UTIL_STATE:-<未纳管>} pid=${UTIL_PID:-?} port=${UTIL_PORT} $(port_bool "$UTIL_PORT")"
+echo "  dailylog-shop      : ${SHOP_STATE:-<未纳管>} pid=${SHOP_PID:-?} port=${SHOP_PORT} $(port_bool "$SHOP_PORT")"
+echo "  dailylog-util      : ${UTIL_STATE:-<未纳管>} pid=${UTIL_PID:-?} port=${UTIL_PORT} $(port_bool "$UTIL_PORT")"
 
 echo "=== 端口 ==="
 echo "  8787/主站  : ${SHOP_PORT} listening=$(port_bool "$SHOP_PORT")"

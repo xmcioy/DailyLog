@@ -48,7 +48,7 @@ if [ ! -f "$REPO_DIR/auth_server.py" ]; then
   echo "[deploy-error] 如源码在别处，请显式指定：UL_REPO_DIR=/path/to/ShoppingLog/utility bash scripts/deploy.sh" >&2
   exit 1
 fi
-APP_DIR="${UL_APP_DIR:-$HOME/myapp/utilitylog}"
+APP_DIR="${UL_APP_DIR:-$HOME/myapp/dailylog/util}"
 
 # ---------- Python 解释器（0.6.1：全链路统一 3.14） ----------
 # ⚠️ 服务托管（supervisord / launchd / 独立进程）、迁移脚本、单元测试、E2E
@@ -253,8 +253,8 @@ UtilityLog deploy.sh 0.5.4
   UL_REPO_DIR           本源码目录（默认 $UL_MONOREPO_DIR/utility）
   UL_SHOPLOG_AUTH_BASE  统一认证主站地址（默认 http://127.0.0.1:8787）
   UL_INTERNAL_AUTH_TOKEN 内部共享密钥（默认从主站 config.local.json 读取）
-  UL_SHOPLOG_CONFIG     主站运行配置路径（默认 $HOME/myapp/shoppinglog/config.local.json）
-  UL_APP_DIR            运行目录（默认 $HOME/myapp/utilitylog）
+  UL_SHOPLOG_CONFIG     主站运行配置路径（默认 $HOME/myapp/dailylog/shop/config.local.json）
+  UL_APP_DIR            运行目录（默认 $HOME/myapp/dailylog/util）
   UL_DB_NAME            数据库名（默认 utilitylog）
   UL_DB_USER            低权限应用账号（默认 ul_app）
   UL_DB_PASS            应用账号密码（install 未指定则自动生成）
@@ -350,7 +350,7 @@ write_auth_config() {
   fi
   if [ -z "${token:-}" ]; then
     # 优先复用主站已经配好的密钥，两边天然一致
-    local shopcfg="${UL_SHOPLOG_CONFIG:-$HOME/myapp/shoppinglog/config.local.json}"
+    local shopcfg="${UL_SHOPLOG_CONFIG:-$HOME/myapp/dailylog/shop/config.local.json}"
     if [ -f "$shopcfg" ]; then
       token=$("$PY" -c "import json,sys;print(json.load(open(sys.argv[1])).get('internal_auth_token',''))" "$shopcfg" 2>/dev/null || true)
     fi
