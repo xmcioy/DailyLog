@@ -153,13 +153,13 @@ def load_sources(conn, sources):
         # 本地 mcp_apikeys：一用户多把 UUID4，0.7.1 起本地不再鉴权
         # username 必须以**统一身份**为准：0.7.0 迁移后 user_id 指向主站 id，
         # 本地历史 users 表的同一个 id 往往对应另一个人（实测 4 = xmcioy 还是
-        # deplogin 完全相反）。所以优先 JOIN user_unified_users 镜像表，旧库才回退 users。
+        # deplogin 完全相反）。所以优先 JOIN util_unified_users 镜像表，旧库才回退 users。
         rows = _rows(
             conn,
             "SELECT k.id AS id, k.api_key AS api_key, k.name AS name, "
             "       COALESCE(uu.username, u.username, '') AS username "
             "FROM user_mcp_apikeys k "
-            "LEFT JOIN user_unified_users uu ON uu.id = k.user_id "
+            "LEFT JOIN util_unified_users uu ON uu.id = k.user_id "
             "LEFT JOIN user_users u ON u.id = k.user_id "
             "WHERE k.is_active = 1")
         for r in rows:
@@ -178,7 +178,7 @@ def load_sources(conn, sources):
             "       COALESCE(uu.username, u.username, '') AS username, "
             "       t.expires_at AS expires_at "
             "FROM api_tokens t "
-            "LEFT JOIN user_unified_users uu ON uu.id = t.user_id "
+            "LEFT JOIN util_unified_users uu ON uu.id = t.user_id "
             "LEFT JOIN user_users u ON u.id = t.user_id "
             "WHERE t.scope = 'api' AND (t.expires_at IS NULL OR t.expires_at = '')")
         for r in rows:

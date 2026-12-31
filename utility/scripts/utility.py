@@ -86,7 +86,7 @@ def user_id_by_name(username):
     conn = get_conn()
     try:
         try:
-            row = conn.execute("SELECT id FROM user_unified_users WHERE username=?",
+            row = conn.execute("SELECT id FROM util_unified_users WHERE username=?",
                                (username,)).fetchone()
         except Exception:
             row = None   # 镜像表还没建（未跑迁移的老库）
@@ -246,7 +246,7 @@ def user_names(ids):
         ph = ",".join("?" * len(plain))
         try:
             rows = conn.execute(
-                f"SELECT id, username, display_name FROM user_unified_users WHERE id IN ({ph})",
+                f"SELECT id, username, display_name FROM util_unified_users WHERE id IN ({ph})",
                 plain).fetchall()
         except Exception:
             rows = []
@@ -414,7 +414,7 @@ def list_users():
     try:
         try:
             rows = conn.execute(
-                "SELECT id, username, display_name, is_active FROM user_unified_users "
+                "SELECT id, username, display_name, is_active FROM util_unified_users "
                 "ORDER BY id").fetchall()
         except Exception:
             rows = []

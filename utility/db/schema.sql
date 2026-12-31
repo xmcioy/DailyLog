@@ -183,7 +183,7 @@ CREATE TABLE IF NOT EXISTS user_users (
 
 -- 统一身份映射表（0.7.0）：id / username 均来自 ShoppingLog users 表
 -- 业务表里所有 user_id 一律指向这里的 id；认证成功时幂等 upsert（见 scripts/unified_auth.py）
-CREATE TABLE IF NOT EXISTS user_unified_users (
+CREATE TABLE IF NOT EXISTS util_unified_users (
     id           INTEGER PRIMARY KEY,             -- = shoppinglog.users.id
     username     TEXT NOT NULL UNIQUE,
     display_name TEXT,

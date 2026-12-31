@@ -512,14 +512,14 @@ def sync_unified_users(conn, shopping_users, names):
             continue
         values = (int(su["id"]), name, su.get("display_name") or "",
                   int(su.get("is_active", 1) or 0))
-        cur = conn.execute("SELECT id FROM user_unified_users WHERE id = ?", (values[0],)).fetchone()
+        cur = conn.execute("SELECT id FROM util_unified_users WHERE id = ?", (values[0],)).fetchone()
         if cur:
             conn.execute(
-                "UPDATE user_unified_users SET username = ?, display_name = ?, is_active = ? "
+                "UPDATE util_unified_users SET username = ?, display_name = ?, is_active = ? "
                 "WHERE id = ?", (values[1], values[2], values[3], values[0]))
         else:
             conn.execute(
-                "INSERT INTO user_unified_users (id, username, display_name, is_active) "
+                "INSERT INTO util_unified_users (id, username, display_name, is_active) "
                 "VALUES (?, ?, ?, ?)", values)
         n += 1
     conn.commit()

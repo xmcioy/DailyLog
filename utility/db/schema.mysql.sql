@@ -174,7 +174,7 @@ CREATE TABLE IF NOT EXISTS user_users (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- 统一身份映射表（0.7.0）：id / username 均来自 ShoppingLog users 表
-CREATE TABLE IF NOT EXISTS user_unified_users (
+CREATE TABLE IF NOT EXISTS util_unified_users (
     id           BIGINT NOT NULL,                  -- = shoppinglog.users.id
     username     VARCHAR(64) NOT NULL,
     display_name VARCHAR(128),
