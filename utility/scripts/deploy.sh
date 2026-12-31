@@ -38,13 +38,15 @@ DC_TAG="deploy-utility"
 # ---------- 路径与环境（$HOME 推导，不硬编码用户名） ----------
 # 0.7.0 起本子系统并入了 ShoppingLog 的 monorepo，源码位置从
 # $HOME/project/UtilityLog 变成 $HOME/project/ShoppingLog/utility。
-# 兼容策略：新默认路径不存在、而老独立仓库还在时，回退老路径并告警
-# （用于尚未完成迁移的机器，保证 upgrade 不会因为路径变了就跑不动）。
+# 0.8.1 起老独立仓库已删除，回退分支同时移除：路径不对时直接报错，
+# 而不是悄悄跑起一份可能已经过期的老代码（那样最难排查）。
 MONOREPO_DIR="${UL_MONOREPO_DIR:-$HOME/project/ShoppingLog}"
 REPO_DIR="${UL_REPO_DIR:-$MONOREPO_DIR/utility}"
-if [ ! -f "$REPO_DIR/auth_server.py" ] && [ -f "$HOME/project/UtilityLog/auth_server.py" ]; then
-  echo "[deploy-warn] $REPO_DIR 下没有 auth_server.py，回退到老独立仓库 $HOME/project/UtilityLog" >&2
-  REPO_DIR="$HOME/project/UtilityLog"
+if [ ! -f "$REPO_DIR/auth_server.py" ]; then
+  echo "[deploy-error] 未找到 $REPO_DIR/auth_server.py" >&2
+  echo "[deploy-error] 源码已并入 monorepo（$MONOREPO_DIR/utility），独立仓库 ~/project/UtilityLog 已废弃" >&2
+  echo "[deploy-error] 如源码在别处，请显式指定：UL_REPO_DIR=/path/to/ShoppingLog/utility bash scripts/deploy.sh" >&2
+  exit 1
 fi
 APP_DIR="${UL_APP_DIR:-$HOME/myapp/utilitylog}"
 

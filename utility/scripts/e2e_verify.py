@@ -33,10 +33,11 @@ import sys
 import time
 import urllib.parse
 import urllib.request
+from pathlib import Path
 
 # 与服务托管使用同一解释器（deploy.sh 以 UL_PY 传入；PATH 里的 python3 未必有 pymysql）
 PY = os.environ.get("UL_PY", sys.executable or "/usr/bin/python3")
-REPO = os.environ.get("UL_REPO_DIR", os.path.expanduser("~/project/UtilityLog"))
+REPO = os.environ.get("UL_REPO_DIR") or str(Path(__file__).resolve().parents[1])  # 0.8.1：默认指向 monorepo 内的 utility/，老独立仓库已删除
 APP = os.environ.get("UL_APP_DIR", os.path.expanduser("~/myapp/utilitylog"))
 PORT = int(os.environ.get("UL_AUTH_PORT", "8099"))
 BASE = "http://127.0.0.1:%d" % PORT

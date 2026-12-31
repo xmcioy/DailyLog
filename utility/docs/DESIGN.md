@@ -52,7 +52,7 @@ UtilityLog 是一个**家庭水电气账单记录与展示系统**：用户把�
 
 目录分离（0.3 起）：
 
-- **源码仓库** `~/project/UtilityLog`：代码、模板、文档、脱敏示例配置（.git 保留全部历史，仅含公开安全内容）。
+- **源码**：`~/project/ShoppingLog/utility`（0.7.0 起并入 ShoppingLog monorepo；独立仓库已删除，git 历史通过 subtree 保留在主仓库）。
 - **运行目录** `~/myapp/utilitylog`：数据库、图片、日志、真实配置（auth_config.json / db_config.json / .auth_tokens.json 等），全部 gitignore，不入库。
 - 路径由环境变量 `UL_APP_DIR`（或回退 `UL_ROOT` / 仓库根）解析，保持默认值可回退。
 
@@ -72,7 +72,7 @@ UtilityLog 是一个**家庭水电气账单记录与展示系统**：用户把�
 ## 2. 目录结构（0.3 起：源码 / 运行分离）
 
 ```
-源码仓库 ~/project/UtilityLog/
+源码（monorepo 子目录）~/project/ShoppingLog/utility/
 ├── auth_server.py         认证网关（Cookie 登录校验、/login；0.3 双后端）
 ├── scripts/
 │   ├── utility.py         数据管理 CLI（init/register/add/update/delete/list/dump）

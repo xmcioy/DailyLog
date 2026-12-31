@@ -5,6 +5,55 @@
 
 ---
 
+## 0.8.2（2026-12-31）
+
+**销毁旧独立仓库，supervisor 配置按 0.8.0 模板重新落地**
+
+0.8.0 把代码整合到一个仓库，但旧的 `~/project/UtilityLog` 还留在原地，
+`utility/scripts/deploy.sh` 里仍保留「新路径找不到就回退旧仓库」的分支，
+launchd 里还有一个指向**运行目录旧代码副本**的 `com.meria.utility-auth.plist`。
+三者叠加的效果是：某天路径一变，可能在不知情的情况下跑起一份过期代码。0.8.2 把这条路彻底断掉。
+
+### 删除旧仓库
+
+- `~/project/UtilityLog` 已删除（移入回收站）。删除前做全量备份：
+  `~/myapp/backups/UtilityLog-legacy-repo-20261231-080048.tar.gz`（1.8 MB / 232 个条目，
+  其中 147 个 git 对象文件），需要历史可随时解出。
+- 删除前已核对：`git diff f18fa37 HEAD:utility --diff-filter=D` 为空，
+  即 monorepo **没有丢掉旧仓库的任何文件**；旧仓库工作区也是干净的。
+  提交历史由 subtree merge 保留在主仓库，`git log -- utility/` 仍可追溯。
+
+### 修掉三处「还会跑回旧代码」的通道
+
+| 位置 | 改动 |
+|---|---|
+| `utility/scripts/deploy.sh` | 删除回退到 `~/project/UtilityLog` 的分支，改为明确报错并提示用 `UL_REPO_DIR` 指定 |
+| `utility/scripts/e2e_verify.py` | `REPO` 默认值从 `~/project/UtilityLog` 改为 monorepo 内 `utility/` |
+| `com.meria.utility-auth.plist` | 停用（改名为 `.disabled-20261231-080048`）。它指向 `~/myapp/utilitylog/auth_server.py`——运行目录里的旧代码副本，且 `KeepAlive`，与 supervisord 构成双托管隐患 |
+
+### supervisor 重新落地
+
+- **修模板错误**：`docs/supervisor.utilitylog.ini.example` 原写 `command=<PYTHON> auth_server.py --port <PORT>`，
+  但 `auth_server.py` 只认 `UL_AUTH_PORT` 环境变量，没有 `--port` 参数。已改为无参 command +
+  `UL_AUTH_PORT="<PORT>"`，并补了注释说明。
+- 两份 ini 按模板渲染落地（原文件备份为 `*.ini.bak.20261231-080014`），`reread` + `update`，
+  两个 program 平滑重启。渲染后占位符 0 残留，主站保留 `~/.local/bin` 在 PATH 里。
+
+### 验证
+
+- `scripts/status.sh` 全绿：VERSION 与两个 API 端点一致、supervisord alive、8787 / 8099 / 8088 监听、
+  8089 无监听、`/login.html` 200、`/utility/` 302、`HEAD /utility/` 非 501、水电费 `/api/me` 401。
+- 生产三把 Key 逐把打：`8787:200`、`8099:200`、`8088/utility:200`（新 supervisor 配置下）。
+- 删除旧仓库后服务未受影响（进程 4358 / 4371 全程未重启）。
+
+---
+
+## 0.8.1（2026-12-30）
+
+仅修正 CHANGELOG 中 0.8.0 条目对 `HEAD /utility/` 行为的描述（返回与 GET 一致的状态码，而非固定 200）。
+
+---
+
 ## 0.8.0（2026-12-30）
 
 **代码层整合：抽公共层 `shared/`、MCP 协议合并、启动与测试入口统一；进程数不变**

@@ -61,7 +61,7 @@ python3 auth_server.py          # 监听 127.0.0.1:8099，前面配 nginx 反代
 
 | 路径 | 内容 |
 |---|---|
-| `~/project/UtilityLog`（源码仓库） | 代码、模板、文档 |
+| `~/project/ShoppingLog/utility`（monorepo 子目录） | 代码、模板、文档 |
 | `~/myapp/utilitylog`（运行目录） | `data/utility.db`、`db_config.json`、`auth_config.json`、`.auth_tokens.json`、`images/`、`*.log` |
 
 运行目录解析优先级：`UL_APP_DIR` > `UL_ROOT` > 源码根。
