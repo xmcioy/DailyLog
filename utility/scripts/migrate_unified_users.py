@@ -204,7 +204,7 @@ def select_rows(conn, table, user_id):
 # ---------------------------------------------------------------- 映射规划
 def load_local_users(conn):
     """读本地（旧）utilitylog.users：username -> id。"""
-    rows = conn.execute("SELECT id, username FROM users").fetchall()
+    rows = conn.execute("SELECT id, username FROM user_users").fetchall()
     return {_val(r, 1, "username"): int(_val(r, 0, "id")) for r in rows}
 
 
@@ -302,13 +302,13 @@ def precheck_unique(conn, moves):
         return problems
     for m in [x for x in moves if x["table"] == "families"]:
         rows = conn.execute(
-            "SELECT name FROM families WHERE user_id = ?", (m["new_id"],)
+            "SELECT name FROM util_families WHERE user_id = ?", (m["new_id"],)
         ).fetchall()
         existing = {_val(r, 0, "name") for r in rows}
         if not existing:
             continue
         src = conn.execute(
-            "SELECT name FROM families WHERE user_id = ?", (m["old_id"],)
+            "SELECT name FROM util_families WHERE user_id = ?", (m["old_id"],)
         ).fetchall()
         for r in src:
             nm = _val(r, 0, "name")
@@ -512,14 +512,14 @@ def sync_unified_users(conn, shopping_users, names):
             continue
         values = (int(su["id"]), name, su.get("display_name") or "",
                   int(su.get("is_active", 1) or 0))
-        cur = conn.execute("SELECT id FROM unified_users WHERE id = ?", (values[0],)).fetchone()
+        cur = conn.execute("SELECT id FROM user_unified_users WHERE id = ?", (values[0],)).fetchone()
         if cur:
             conn.execute(
-                "UPDATE unified_users SET username = ?, display_name = ?, is_active = ? "
+                "UPDATE user_unified_users SET username = ?, display_name = ?, is_active = ? "
                 "WHERE id = ?", (values[1], values[2], values[3], values[0]))
         else:
             conn.execute(
-                "INSERT INTO unified_users (id, username, display_name, is_active) "
+                "INSERT INTO user_unified_users (id, username, display_name, is_active) "
                 "VALUES (?, ?, ?, ?)", values)
         n += 1
     conn.commit()

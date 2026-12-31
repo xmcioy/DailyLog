@@ -112,7 +112,7 @@ def check_password_strength(pw, min_len=8, max_len=128):
 # 会话 token / API Key
 # --------------------------------------------------------------------------
 def new_session_token() -> str:
-    """网页会话 token（登录即轮换，写 users.token）。"""
+    """网页会话 token（登录即轮换，写 user_users.token）。"""
     return secrets.token_hex(TOKEN_BYTES)
 
 

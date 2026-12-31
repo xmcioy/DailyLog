@@ -15,10 +15,10 @@ PRAGMA foreign_keys = ON;
 -- 唯一约束：UNIQUE(user_id, name) —— 家庭名在「同一用户内」唯一，
 --           与 MySQL 版 uq_families_user_name 语义等价（0.3.2 修正）
 -- ------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS families (
+CREATE TABLE IF NOT EXISTS util_families (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     name       TEXT NOT NULL,
-    user_id    INTEGER REFERENCES users(id),
+    user_id    INTEGER REFERENCES user_users(id),
     created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
     UNIQUE(user_id, name)
 );
@@ -32,10 +32,10 @@ CREATE TABLE IF NOT EXISTS families (
 -- 总价 amount = water_fee(水费金额) + sewage_fee(污水处理费金额)
 -- 污水费计收比例 0.9（按用水量 90% 计收）
 -- ------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS bills_water (
+CREATE TABLE IF NOT EXISTS util_bills_water (
     id                INTEGER PRIMARY KEY AUTOINCREMENT,
-    family_id         INTEGER NOT NULL REFERENCES families(id),
-    user_id           INTEGER REFERENCES users(id),
+    family_id         INTEGER NOT NULL REFERENCES util_families(id),
+    user_id           INTEGER REFERENCES user_users(id),
     bill_month        TEXT NOT NULL,              -- YYYY-MM
     usage             REAL,                       -- 用量 m³
     usage_unit        TEXT DEFAULT 'm³',
@@ -64,10 +64,10 @@ CREATE TABLE IF NOT EXISTS bills_water (
 -- 电费账单表（峰谷分项，四示数独立不可合并）
 -- 总价 amount = peak_usage*peak_price + valley_usage*valley_price
 -- ------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS bills_electric (
+CREATE TABLE IF NOT EXISTS util_bills_electric (
     id                  INTEGER PRIMARY KEY AUTOINCREMENT,
-    family_id           INTEGER NOT NULL REFERENCES families(id),
-    user_id             INTEGER REFERENCES users(id),
+    family_id           INTEGER NOT NULL REFERENCES util_families(id),
+    user_id             INTEGER REFERENCES user_users(id),
     bill_month          TEXT NOT NULL,            -- YYYY-MM
     usage               REAL,                     -- 总用量 kWh
     usage_unit          TEXT DEFAULT 'kWh',
@@ -100,10 +100,10 @@ CREATE TABLE IF NOT EXISTS bills_electric (
 -- ------------------------------------------------------------
 -- 燃气费账单表
 -- ------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS bills_gas (
+CREATE TABLE IF NOT EXISTS util_bills_gas (
     id             INTEGER PRIMARY KEY AUTOINCREMENT,
-    family_id      INTEGER NOT NULL REFERENCES families(id),
-    user_id        INTEGER REFERENCES users(id),
+    family_id      INTEGER NOT NULL REFERENCES util_families(id),
+    user_id        INTEGER REFERENCES user_users(id),
     bill_month     TEXT NOT NULL,                 -- YYYY-MM
     usage          REAL,                          -- 用量 m³
     usage_unit     TEXT DEFAULT 'm³',
@@ -144,7 +144,7 @@ CREATE TABLE IF NOT EXISTS bills_gas (
 --   - source：数据来源 bill（账单实收）/ estimate（按标准推算）
 -- 约束：同一账单同档唯一，重录入时整组替换（先删后插）
 -- ------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS bill_tiers (
+CREATE TABLE IF NOT EXISTS util_bill_tiers (
     id               INTEGER PRIMARY KEY AUTOINCREMENT,
     bill_type        TEXT NOT NULL,               -- water / electric / gas
     bill_id          INTEGER NOT NULL,            -- bills_* 表 id
@@ -164,7 +164,7 @@ CREATE TABLE IF NOT EXISTS bill_tiers (
     UNIQUE(bill_type, bill_id, tier_no)
 );
 
-CREATE INDEX IF NOT EXISTS idx_bill_tiers_bill ON bill_tiers(bill_type, bill_id);
+CREATE INDEX IF NOT EXISTS idx_bill_tiers_bill ON util_bill_tiers(bill_type, bill_id);
 
 -- ============================================================
 -- 多用户表（0.2 起启用）
@@ -172,7 +172,7 @@ CREATE INDEX IF NOT EXISTS idx_bill_tiers_bill ON bill_tiers(bill_type, bill_id)
 
 -- 用户表（0.7.0 起仅作历史数据/兜底，**不再是认证源**）
 -- 认证源 = ShoppingLog 的 users 表；本表保留用于旧数据引用与离线兜底。
-CREATE TABLE IF NOT EXISTS users (
+CREATE TABLE IF NOT EXISTS user_users (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     username      TEXT NOT NULL UNIQUE,           -- 登录名
     password_hash TEXT NOT NULL,                  -- PBKDF2/argon2 哈希（历史字段，不再校验）
@@ -183,7 +183,7 @@ CREATE TABLE IF NOT EXISTS users (
 
 -- 统一身份映射表（0.7.0）：id / username 均来自 ShoppingLog users 表
 -- 业务表里所有 user_id 一律指向这里的 id；认证成功时幂等 upsert（见 scripts/unified_auth.py）
-CREATE TABLE IF NOT EXISTS unified_users (
+CREATE TABLE IF NOT EXISTS user_unified_users (
     id           INTEGER PRIMARY KEY,             -- = shoppinglog.users.id
     username     TEXT NOT NULL UNIQUE,
     display_name TEXT,
@@ -194,7 +194,7 @@ CREATE TABLE IF NOT EXISTS unified_users (
 -- 用户 API Token（供 Skill / 外部程序调用）
 CREATE TABLE IF NOT EXISTS api_tokens (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
-    user_id    INTEGER NOT NULL REFERENCES users(id),
+    user_id    INTEGER NOT NULL REFERENCES user_users(id),
     token      TEXT NOT NULL UNIQUE,              -- secrets.token_urlsafe(32)
     scope      TEXT NOT NULL DEFAULT 'bill:write',-- 权限范围
     expires_at TEXT,                              -- 过期时间（NULL 永不过期）
@@ -204,7 +204,7 @@ CREATE TABLE IF NOT EXISTS api_tokens (
 
 -- 用户设置（模型 API / 展示偏好等）
 CREATE TABLE IF NOT EXISTS user_settings (
-    user_id    INTEGER PRIMARY KEY REFERENCES users(id),
+    user_id    INTEGER PRIMARY KEY REFERENCES user_users(id),
     model_api_base  TEXT,                         -- 通用模型 API 地址
     model_api_key   TEXT,                         -- 模型 Token（加密存储）
     model_name      TEXT,
@@ -225,12 +225,12 @@ CREATE TABLE IF NOT EXISTS user_settings (
 -- role: owner（拥有者，建家庭时自动写入）/ member（被共享的成员）
 -- 位置说明：放在 users 之后，与 MySQL 版保持一致。
 -- ------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS family_members (
-    family_id  INTEGER NOT NULL REFERENCES families(id) ON DELETE CASCADE,
-    user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+CREATE TABLE IF NOT EXISTS util_family_members (
+    family_id  INTEGER NOT NULL REFERENCES util_families(id) ON DELETE CASCADE,
+    user_id    INTEGER NOT NULL REFERENCES user_users(id) ON DELETE CASCADE,
     role       TEXT NOT NULL DEFAULT 'member',
     created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
     PRIMARY KEY (family_id, user_id)
 );
 
-CREATE INDEX IF NOT EXISTS idx_family_members_user ON family_members(user_id);
+CREATE INDEX IF NOT EXISTS idx_family_members_user ON util_family_members(user_id);

@@ -79,13 +79,14 @@ def now_expr():
 # 表结构声明（本侧独有）
 # --------------------------------------------------------------------------
 REQUIRED_TABLES = {
-    "users", "families",
-    "bills_water", "bills_electric", "bills_gas",
+    # DailyLog 单库：水电费侧物理表统一 util_ 前缀，用户侧统一 user_ 前缀。
+    "user_users", "util_families", "util_family_members",
+    "util_bills_water", "util_bills_electric", "util_bills_gas",
     # 0.8.7：api_tokens 已下线（全站统一 MCP API Key），不再作为必需表。
     "user_settings",
     # 0.6.0：阶梯分档子表。加入必需表清单后，旧库首次连接就会补建，
     # 否则老库升级后 add_bill 写分档会直接撞 "no such table: bill_tiers"。
-    "bill_tiers",
+    "util_bill_tiers",
 }
 
 # 0.6.0 新增列（旧库补列用；只增不删，绝不改已有列）
@@ -120,7 +121,7 @@ def _schema_spec():
 
 def ensure_added_columns(conn):
     """给三张 bills 表补齐 0.6.0 新增列（幂等）。"""
-    return _db.ensure_added_columns(conn, [t for t in REQUIRED_TABLES if t.startswith("bills_")],
+    return _db.ensure_added_columns(conn, [t for t in REQUIRED_TABLES if "_bills_" in t],
                                     ADDED_COLUMNS, get_backend())
 
 

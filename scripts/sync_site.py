@@ -59,7 +59,7 @@ def build(quiet: bool = False) -> int:
     con = db.connect()
     joins, ext_cols = shop.ext_join_sql()
     rows = con.execute(
-        f"SELECT items.*, {ext_cols} FROM items {joins} "
+        f"SELECT shop_items.*, {ext_cols} FROM shop_items {joins} "
         "ORDER BY purchase_date DESC, id DESC"
     ).fetchall()
     con.close()

@@ -59,7 +59,7 @@ def has_new_constraint(conn):
 def find_conflicts(conn):
     """找出同一 user_id 下重复的 family name"""
     rows = conn.execute(
-        "SELECT user_id, name, COUNT(*) c FROM families "
+        "SELECT user_id, name, COUNT(*) c FROM util_families "
         "GROUP BY user_id, name HAVING c > 1").fetchall()
     return rows
 
@@ -88,7 +88,7 @@ def main():
                          if conn.execute(
                              "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
                              (t,)).fetchone()]
-        before_fam = conn.execute("SELECT COUNT(*) FROM families").fetchone()[0]
+        before_fam = conn.execute("SELECT COUNT(*) FROM util_families").fetchone()[0]
         before_bills = {t: conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
                         for t in present_bills}
         print(f"[before] families={before_fam} bills={before_bills or '（无 bills 表）'}")
@@ -106,7 +106,7 @@ def main():
             CREATE TABLE families_new (
                 id         INTEGER PRIMARY KEY AUTOINCREMENT,
                 name       TEXT NOT NULL,
-                user_id    INTEGER REFERENCES users(id),
+                user_id    INTEGER REFERENCES user_users(id),
                 created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
                 UNIQUE(user_id, name)
             )""")
@@ -114,7 +114,7 @@ def main():
         # 2) 迁数据
         conn.execute(
             "INSERT INTO families_new(id, name, user_id, created_at) "
-            "SELECT id, name, user_id, created_at FROM families")
+            "SELECT id, name, user_id, created_at FROM util_families")
         print("[migrate] families 数据已迁移")
 
         # 3) bills_* 的 family_id 外键指向 families（SQLite 引用的是表名）
@@ -125,7 +125,7 @@ def main():
                 continue
             ddl = conn.execute(
                 "SELECT sql FROM sqlite_master WHERE type='table' AND name=?", (t,)).fetchone()[0]
-            new_ddl = ddl.replace(f"REFERENCES families(id)", "REFERENCES families_new(id)")
+            new_ddl = ddl.replace(f"REFERENCES util_families(id)", "REFERENCES families_new(id)")
             new_ddl = new_ddl.replace(f"CREATE TABLE {t}", f"CREATE TABLE {t}_new")
             conn.execute(new_ddl)
             col_list = ", ".join(cols)
@@ -143,7 +143,7 @@ def main():
         conn.execute("PRAGMA foreign_keys = ON")
 
         # 5) 校验
-        after_fam = conn.execute("SELECT COUNT(*) FROM families").fetchone()[0]
+        after_fam = conn.execute("SELECT COUNT(*) FROM util_families").fetchone()[0]
         after_bills = {t: conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
                        for t in present_bills}
         print(f"[after]  families={after_fam} bills={after_bills or '（无 bills 表）'}")

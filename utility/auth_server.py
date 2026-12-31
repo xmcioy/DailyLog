@@ -27,7 +27,7 @@
   - 路径：静态模板取自源码 site/（随仓库），运行时数据（data/、db、日志、配置）位于
     运行目录 APP_DIR（UL_APP_DIR 优先 → UL_ROOT → 仓库根）
 会话 token 只由主站签发并存储（Cookie 携带），本库不做持久化；
-0.8.7 起本地 api_tokens / mcp_apikeys 两张表已下线，user_id 与统一 users.id 对齐
+0.8.7 起本地 api_tokens / mcp_apikeys 两张表已下线，user_id 与统一 user_users.id 对齐
 """
 import base64
 import email.parser
@@ -128,7 +128,7 @@ def ensure_auth_tables():
     try:
         if db_backend.get_backend() == "mysql":
             ddl = """
-            CREATE TABLE IF NOT EXISTS users (
+            CREATE TABLE IF NOT EXISTS user_users (
                 id BIGINT NOT NULL AUTO_INCREMENT,
                 username VARCHAR(64) NOT NULL,
                 password_hash VARCHAR(512) NOT NULL,
@@ -148,7 +148,7 @@ def ensure_auth_tables():
             """
         else:
             ddl = """
-            CREATE TABLE IF NOT EXISTS users (
+            CREATE TABLE IF NOT EXISTS user_users (
                 id            INTEGER PRIMARY KEY AUTOINCREMENT,
                 username      TEXT NOT NULL UNIQUE,
                 password_hash TEXT NOT NULL,
@@ -157,7 +157,7 @@ def ensure_auth_tables():
                 is_active     INTEGER NOT NULL DEFAULT 1
             );
             CREATE TABLE IF NOT EXISTS user_settings (
-                user_id         INTEGER PRIMARY KEY REFERENCES users(id),
+                user_id         INTEGER PRIMARY KEY REFERENCES user_users(id),
                 model_api_base  TEXT,
                 model_api_key   TEXT,
                 model_name      TEXT,

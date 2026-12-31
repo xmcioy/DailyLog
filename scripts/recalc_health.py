@@ -51,8 +51,8 @@ def main():
     conn = db.connect()
     joins, ext_cols = shop.ext_join_sql()
     rows = conn.execute(
-        f"SELECT items.id, items.name, items.category, items.health_score, "
-        f"{ext_cols} FROM items {joins} ORDER BY items.id").fetchall()
+        f"SELECT shop_items.id, shop_items.name, shop_items.category, shop_items.health_score, "
+        f"{ext_cols} FROM shop_items {joins} ORDER BY shop_items.id").fetchall()
 
     changed = skipped = cleared = 0
     preview = {}   # {id: (score, summary)} 供分组对齐预演使用
@@ -70,7 +70,7 @@ def main():
                 cleared += 1
                 if not args.dry_run:
                     conn.execute(
-                        "UPDATE items SET health_score=NULL, health_level=NULL, "
+                        "UPDATE shop_items SET health_score=NULL, health_level=NULL, "
                         "health_reason=NULL WHERE id=?", (d["id"],))
             else:
                 skipped += 1
@@ -88,7 +88,7 @@ def main():
               + (f"  (旧 {cur})" if cur is not None else ""))
         if not args.dry_run:
             conn.execute(
-                "UPDATE items SET health_score=?, health_level=?, health_reason=? WHERE id=?",
+                "UPDATE shop_items SET health_score=?, health_level=?, health_reason=? WHERE id=?",
                 (hs["score"], hs["level"], hs["summary"], d["id"]))
     # 同款多口味对齐：完整资料口味代表整组，缺表成员继承（消除同款跳档）
     aligned = health_group.align_groups(conn, dry_run=args.dry_run, overrides=preview)

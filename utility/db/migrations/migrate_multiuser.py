@@ -80,7 +80,7 @@ def main():
 
     # 1) 建多用户表
     cur.executescript("""
-    CREATE TABLE IF NOT EXISTS users (
+    CREATE TABLE IF NOT EXISTS user_users (
         id            INTEGER PRIMARY KEY AUTOINCREMENT,
         username      TEXT NOT NULL UNIQUE,
         password_hash TEXT NOT NULL,
@@ -90,7 +90,7 @@ def main():
     );
     CREATE TABLE IF NOT EXISTS api_tokens (
         id         INTEGER PRIMARY KEY AUTOINCREMENT,
-        user_id    INTEGER NOT NULL REFERENCES users(id),
+        user_id    INTEGER NOT NULL REFERENCES user_users(id),
         token      TEXT NOT NULL UNIQUE,
         scope      TEXT NOT NULL DEFAULT 'bill:write',
         expires_at TEXT,
@@ -98,7 +98,7 @@ def main():
         last_used  TEXT
     );
     CREATE TABLE IF NOT EXISTS user_settings (
-        user_id         INTEGER PRIMARY KEY REFERENCES users(id),
+        user_id         INTEGER PRIMARY KEY REFERENCES user_users(id),
         model_api_base  TEXT,
         model_api_key   TEXT,
         model_name      TEXT,
@@ -109,9 +109,9 @@ def main():
     print("[tables] users / api_tokens / user_settings ready")
 
     # 2) 创建/校验配置用户
-    row = cur.execute("SELECT id, username, password_hash FROM users WHERE username=?", (user,)).fetchone()
+    row = cur.execute("SELECT id, username, password_hash FROM user_users WHERE username=?", (user,)).fetchone()
     if row is None:
-        cur.execute("INSERT INTO users(username, password_hash, display_name) VALUES (?,?,?)",
+        cur.execute("INSERT INTO user_users(username, password_hash, display_name) VALUES (?,?,?)",
                     (user, hash_password(passwd), user))
         uid = cur.lastrowid
         print(f"[user] created '{user}' (id={uid}) with PBKDF2 hash")
@@ -119,7 +119,7 @@ def main():
         uid = row["id"]
         if not verify_password(passwd, row["password_hash"]):
             # 凭据变化时更新哈希，保持登录一致
-            cur.execute("UPDATE users SET password_hash=? WHERE id=?", (hash_password(passwd), uid))
+            cur.execute("UPDATE user_users SET password_hash=? WHERE id=?", (hash_password(passwd), uid))
             print(f"[user] '{user}' password hash refreshed (id={uid})")
         else:
             print(f"[user] '{user}' exists (id={uid}), hash verified")
@@ -129,7 +129,7 @@ def main():
     for t in ("families", "bills_water", "bills_electric", "bills_gas"):
         cols = [r[1] for r in cur.execute(f"PRAGMA table_info({t})").fetchall()]
         if "user_id" not in cols:
-            cur.execute(f"ALTER TABLE {t} ADD COLUMN user_id INTEGER REFERENCES users(id)")
+            cur.execute(f"ALTER TABLE {t} ADD COLUMN user_id INTEGER REFERENCES user_users(id)")
             altered.append(t)
     conn.commit()
     print(f"[alter] user_id added to: {altered or 'none (already present)'}")
@@ -141,11 +141,11 @@ def main():
     print(f"[migrate] all existing rows assigned to user '{user}' (id={uid})")
 
     # 5) 校验
-    fam_cnt = cur.execute("SELECT COUNT(*) FROM families WHERE user_id=?", (uid,)).fetchone()[0]
-    water = cur.execute("SELECT COUNT(*), COALESCE(SUM(amount),0) FROM bills_water WHERE user_id=?", (uid,)).fetchone()
-    elec = cur.execute("SELECT COUNT(*), COALESCE(SUM(amount),0) FROM bills_electric WHERE user_id=?", (uid,)).fetchone()
-    gas = cur.execute("SELECT COUNT(*), COALESCE(SUM(amount),0) FROM bills_gas WHERE user_id=?", (uid,)).fetchone()
-    orphan_fam = cur.execute("SELECT COUNT(*) FROM families WHERE user_id IS NULL").fetchone()[0]
+    fam_cnt = cur.execute("SELECT COUNT(*) FROM util_families WHERE user_id=?", (uid,)).fetchone()[0]
+    water = cur.execute("SELECT COUNT(*), COALESCE(SUM(amount),0) FROM util_bills_water WHERE user_id=?", (uid,)).fetchone()
+    elec = cur.execute("SELECT COUNT(*), COALESCE(SUM(amount),0) FROM util_bills_electric WHERE user_id=?", (uid,)).fetchone()
+    gas = cur.execute("SELECT COUNT(*), COALESCE(SUM(amount),0) FROM util_bills_gas WHERE user_id=?", (uid,)).fetchone()
+    orphan_fam = cur.execute("SELECT COUNT(*) FROM util_families WHERE user_id IS NULL").fetchone()[0]
     conn.commit()
     conn.close()
 

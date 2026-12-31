@@ -12,7 +12,7 @@
 -- ------------------------------------------------------------
 -- 家庭表（账单归属的家庭；归属 user_id 用户）
 -- ------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS families (
+CREATE TABLE IF NOT EXISTS util_families (
     id         BIGINT NOT NULL AUTO_INCREMENT,
     name       VARCHAR(255) NOT NULL,
     user_id    BIGINT,
@@ -30,7 +30,7 @@ CREATE TABLE IF NOT EXISTS families (
 -- 总价 amount = water_fee(水费金额) + sewage_fee(污水处理费金额)
 -- 污水费计收比例 0.9（按用水量 90% 计收）
 -- ------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS bills_water (
+CREATE TABLE IF NOT EXISTS util_bills_water (
     id                BIGINT NOT NULL AUTO_INCREMENT,
     family_id         BIGINT NOT NULL,
     user_id           BIGINT,
@@ -63,7 +63,7 @@ CREATE TABLE IF NOT EXISTS bills_water (
 -- 电费账单表（峰谷分项，四示数独立不可合并）
 -- 总价 amount = peak_usage*peak_price + valley_usage*valley_price
 -- ------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS bills_electric (
+CREATE TABLE IF NOT EXISTS util_bills_electric (
     id                  BIGINT NOT NULL AUTO_INCREMENT,
     family_id           BIGINT NOT NULL,
     user_id             BIGINT,
@@ -100,7 +100,7 @@ CREATE TABLE IF NOT EXISTS bills_electric (
 -- ------------------------------------------------------------
 -- 燃气费账单表
 -- ------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS bills_gas (
+CREATE TABLE IF NOT EXISTS util_bills_gas (
     id             BIGINT NOT NULL AUTO_INCREMENT,
     family_id      BIGINT NOT NULL,
     user_id        BIGINT,
@@ -135,7 +135,7 @@ CREATE TABLE IF NOT EXISTS bills_gas (
 --   unit_price/peak_price/valley_price 为本档“含加价后的执行单价”，
 --   surcharge_unit 为“加价单价”，两者不可混淆。
 -- ------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS bill_tiers (
+CREATE TABLE IF NOT EXISTS util_bill_tiers (
     id               BIGINT NOT NULL AUTO_INCREMENT,
     bill_type        VARCHAR(16) NOT NULL,          -- water / electric / gas
     bill_id          BIGINT NOT NULL,               -- bills_* 表 id
@@ -162,7 +162,7 @@ CREATE TABLE IF NOT EXISTS bill_tiers (
 -- ============================================================
 
 -- 用户表（0.7.0 起仅作历史数据/兜底，**不再是认证源**）
-CREATE TABLE IF NOT EXISTS users (
+CREATE TABLE IF NOT EXISTS user_users (
     id            BIGINT NOT NULL AUTO_INCREMENT,
     username      VARCHAR(64) NOT NULL,            -- 登录名
     password_hash VARCHAR(512) NOT NULL,           -- PBKDF2 哈希（历史字段，不再校验）
@@ -174,7 +174,7 @@ CREATE TABLE IF NOT EXISTS users (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- 统一身份映射表（0.7.0）：id / username 均来自 ShoppingLog users 表
-CREATE TABLE IF NOT EXISTS unified_users (
+CREATE TABLE IF NOT EXISTS user_unified_users (
     id           BIGINT NOT NULL,                  -- = shoppinglog.users.id
     username     VARCHAR(64) NOT NULL,
     display_name VARCHAR(128),
@@ -217,13 +217,13 @@ CREATE TABLE IF NOT EXISTS user_settings (
 -- role: owner（拥有者，建家庭时自动写入）/ member（被共享的成员）
 -- 位置说明：放在 users 之后，满足外键的被引用表需先存在。
 -- ------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS family_members (
+CREATE TABLE IF NOT EXISTS util_family_members (
     family_id  BIGINT NOT NULL,
     user_id    BIGINT NOT NULL,
     role       VARCHAR(16) NOT NULL DEFAULT 'member',
     created_at DATETIME NOT NULL DEFAULT NOW(),
     PRIMARY KEY (family_id, user_id),
     KEY idx_family_members_user (user_id),
-    CONSTRAINT fk_fm_family FOREIGN KEY (family_id) REFERENCES families(id) ON DELETE CASCADE,
-    CONSTRAINT fk_fm_user   FOREIGN KEY (user_id)   REFERENCES users(id)   ON DELETE CASCADE
+    CONSTRAINT fk_fm_family FOREIGN KEY (family_id) REFERENCES util_families(id) ON DELETE CASCADE,
+    CONSTRAINT fk_fm_user   FOREIGN KEY (user_id)   REFERENCES user_users(id)   ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

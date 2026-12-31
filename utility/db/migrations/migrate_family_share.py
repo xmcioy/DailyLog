@@ -16,7 +16,7 @@
 本脚本：
   1. 备份数据库（SQLite；MySQL 请用 mysqldump）
   2. 建 family_members 表（IF NOT EXISTS）
-  3. 为每个 families.user_id 非空的家庭回填 owner 记录
+  3. 为每个 util_families.user_id 非空的家庭回填 owner 记录
   4. 校验：每个家庭至少有一条 owner 记录；无孤儿成员
 
 用法
@@ -44,9 +44,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / "scripts"
 import db_backend as D  # noqa: E402
 
 DDL_SQLITE = """
-CREATE TABLE IF NOT EXISTS family_members (
-    family_id  INTEGER NOT NULL REFERENCES families(id) ON DELETE CASCADE,
-    user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+CREATE TABLE IF NOT EXISTS util_family_members (
+    family_id  INTEGER NOT NULL REFERENCES util_families(id) ON DELETE CASCADE,
+    user_id    INTEGER NOT NULL REFERENCES user_users(id) ON DELETE CASCADE,
     role       TEXT NOT NULL DEFAULT 'member',
     created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
     PRIMARY KEY (family_id, user_id)
@@ -54,15 +54,15 @@ CREATE TABLE IF NOT EXISTS family_members (
 """
 
 DDL_MYSQL = """
-CREATE TABLE IF NOT EXISTS family_members (
+CREATE TABLE IF NOT EXISTS util_family_members (
     family_id  BIGINT NOT NULL,
     user_id    BIGINT NOT NULL,
     role       VARCHAR(16) NOT NULL DEFAULT 'member',
     created_at DATETIME NOT NULL DEFAULT NOW(),
     PRIMARY KEY (family_id, user_id),
     KEY idx_family_members_user (user_id),
-    CONSTRAINT fk_fm_family FOREIGN KEY (family_id) REFERENCES families(id) ON DELETE CASCADE,
-    CONSTRAINT fk_fm_user   FOREIGN KEY (user_id)   REFERENCES users(id)   ON DELETE CASCADE
+    CONSTRAINT fk_fm_family FOREIGN KEY (family_id) REFERENCES util_families(id) ON DELETE CASCADE,
+    CONSTRAINT fk_fm_user   FOREIGN KEY (user_id)   REFERENCES user_users(id)   ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
 """
 
@@ -90,9 +90,9 @@ def main():
         # 孤儿家庭（user_id 指向已被删除的用户，如 e2e 清理残留）无法建 member
         # 记录（外键约束）—— 跳过并告警，不让脏数据阻塞整个部署
         user_ids = {r["id"] for r in
-                    conn.execute("SELECT id FROM users").fetchall()}
+                    conn.execute("SELECT id FROM user_users").fetchall()}
         fams = conn.execute(
-            "SELECT id, name, user_id FROM families WHERE user_id IS NOT NULL").fetchall()
+            "SELECT id, name, user_id FROM util_families WHERE user_id IS NOT NULL").fetchall()
         print(f"[scan] 待处理家庭 {len(fams)} 个")
 
         added = skipped = 0
@@ -103,12 +103,12 @@ def main():
                       f"（user_id={f['user_id']} 已不存在，属历史测试残留）")
                 continue
             exists = conn.execute(
-                "SELECT 1 FROM family_members WHERE family_id=? AND user_id=?",
+                "SELECT 1 FROM util_family_members WHERE family_id=? AND user_id=?",
                 (f["id"], f["user_id"])).fetchone()
             if exists:
                 continue
             conn.execute(
-                "INSERT INTO family_members(family_id, user_id, role) VALUES (?,?,?)",
+                "INSERT INTO util_family_members(family_id, user_id, role) VALUES (?,?,?)",
                 (f["id"], f["user_id"], "owner"))
             added += 1
         conn.commit()
@@ -119,16 +119,16 @@ def main():
         # 注意：MySQL 后端用 DictCursor（返回 dict，只能用键访问），
         # SQLite 用 Row（键/索引皆可）—— 统一用「别名 + 键」保证双后端兼容。
         orphans = conn.execute(
-            "SELECT f.id, f.name FROM families f "
-            "LEFT JOIN family_members m ON m.family_id=f.id AND m.role='owner' "
+            "SELECT f.id, f.name FROM util_families f "
+            "LEFT JOIN util_family_members m ON m.family_id=f.id AND m.role='owner' "
             "WHERE f.user_id IS NOT NULL AND m.user_id IS NULL "
-            "  AND EXISTS (SELECT 1 FROM users u WHERE u.id = f.user_id)").fetchall()
+            "  AND EXISTS (SELECT 1 FROM user_users u WHERE u.id = f.user_id)").fetchall()
         total = conn.execute(
-            "SELECT COUNT(*) AS c FROM family_members").fetchone()["c"]
+            "SELECT COUNT(*) AS c FROM util_family_members").fetchone()["c"]
         owners = conn.execute(
-            "SELECT COUNT(*) AS c FROM family_members WHERE role='owner'").fetchone()["c"]
+            "SELECT COUNT(*) AS c FROM util_family_members WHERE role='owner'").fetchone()["c"]
         members = conn.execute(
-            "SELECT COUNT(*) AS c FROM family_members WHERE role='member'").fetchone()["c"]
+            "SELECT COUNT(*) AS c FROM util_family_members WHERE role='member'").fetchone()["c"]
 
         print("--- verification ---")
         print(f"family_members 总数: {total}（owner={owners}, member={members}）")

@@ -48,7 +48,7 @@ DEFAULT_CATEGORIES = [
 ]
 
 SCHEMA = """
-CREATE TABLE IF NOT EXISTS items (
+CREATE TABLE IF NOT EXISTS shop_items (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     purchase_date VARCHAR(10) NOT NULL,
     category      VARCHAR(32),
@@ -85,8 +85,8 @@ CREATE TABLE IF NOT EXISTS items (
     license           TEXT,
     created_at    TEXT
 );
-CREATE INDEX IF NOT EXISTS idx_items_date ON items(purchase_date);
-CREATE INDEX IF NOT EXISTS idx_items_cat  ON items(category);
+CREATE INDEX IF NOT EXISTS idx_items_date ON shop_items(purchase_date);
+CREATE INDEX IF NOT EXISTS idx_items_cat  ON shop_items(category);
 """
 
 # items 主表相对内嵌 SCHEMA 缺失的列（schema.sql 中已定义，此处补齐以保持两处一致）。
@@ -177,14 +177,26 @@ EXT_SCHEMAS = {
         "model": "TEXT", "specs": "TEXT", "warranty": "TEXT", "serial": "TEXT",
     },
 }
+# 物理表名 = shop_ + 逻辑品类名。EXT_SCHEMAS 的键始终是逻辑名（CAT_TO_EXT 依赖它），
+# 只有真正拼 SQL 时才需要带前缀的表名，统一走 ext_table()。
+EXT_TABLE_PREFIX = "shop_"
+
+
+def ext_table(name: str) -> str:
+    """逻辑品类名 -> 物理表名（已带前缀的不再重复加）。"""
+    return name if name.startswith(EXT_TABLE_PREFIX) else EXT_TABLE_PREFIX + name
+
+
 EXT_ALL_FIELDS = sorted({c for cols in EXT_SCHEMAS.values() for c in cols})
 EXT_TABLES = tuple(EXT_SCHEMAS.keys())
 
 
-def ext_join_sql(alias="items"):
+def ext_join_sql(alias="shop_items"):
     """生成 LEFT JOIN 扩展表与带表前缀的投影列（避免跨表同名列冲突），返回 (join_sql, col_expr)"""
-    joins = " ".join(f"LEFT JOIN {t} ON {t}.item_id = {alias}.id" for t in EXT_SCHEMAS)
-    cols = ", ".join(f"{t}.{c} AS {t}__{c}" for t in EXT_SCHEMAS for c in EXT_SCHEMAS[t])
+    joins = " ".join(f"LEFT JOIN {ext_table(t)} ON {ext_table(t)}.item_id = {alias}.id"
+                     for t in EXT_SCHEMAS)
+    cols = ", ".join(f"{ext_table(t)}.{c} AS {t}__{c}"
+                     for t in EXT_SCHEMAS for c in EXT_SCHEMAS[t])
     return joins, cols
 
 
@@ -213,20 +225,21 @@ def connect():
     else:
         conn.executescript(SCHEMA)
     # 补列：把 schema.sql 中有、内嵌 SCHEMA 中没有的列一并补上（旧库升级）
-    existing = {r[1] for r in conn.execute("PRAGMA table_info(items)")}
+    existing = {r[1] for r in conn.execute("PRAGMA table_info(shop_items)")}
     for col, ddl in EXTRA_COLUMNS + SCHEMA_ONLY_COLUMNS:
         if col not in existing:
-            conn.execute(f"ALTER TABLE items ADD COLUMN {col} {ddl}")
+            conn.execute(f"ALTER TABLE shop_items ADD COLUMN {col} {ddl}")
     for t, cols in EXT_SCHEMAS.items():
+        _tb = ext_table(t)
         conn.execute(
-            f"CREATE TABLE IF NOT EXISTS {t} ("
-            f"item_id INTEGER PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE, "
+            f"CREATE TABLE IF NOT EXISTS {_tb} ("
+            f"item_id INTEGER PRIMARY KEY REFERENCES shop_items(id) ON DELETE CASCADE, "
             f"{', '.join(f'{c} {d}' for c, d in cols.items())})"
         )
-        tex = {r[1] for r in conn.execute(f"PRAGMA table_info({t})")}
+        tex = {r[1] for r in conn.execute(f"PRAGMA table_info({_tb})")}
         for col, ddl in cols.items():
             if col not in tex:
-                conn.execute(f"ALTER TABLE {t} ADD COLUMN {col} {ddl}")
+                conn.execute(f"ALTER TABLE {_tb} ADD COLUMN {col} {ddl}")
     conn.commit()
     return conn
 
@@ -666,7 +679,7 @@ def cmd_add(args):
         common_cols += ["health_score", "health_level", "health_reason"]
         common_vals += [hs["score"], hs["level"], hs["summary"]]
     cur = conn.execute(
-        f"INSERT INTO items ({', '.join(common_cols)}) VALUES ({','.join('?' * len(common_cols))})",
+        f"INSERT INTO shop_items ({', '.join(common_cols)}) VALUES ({','.join('?' * len(common_cols))})",
         common_vals,
     )
     # 扩展表：按品类路由写入品类特有字段（同一张表只放属性相同的品类）
@@ -686,12 +699,12 @@ def cmd_add(args):
                 ev[c] = v
         if ev:
             conn.execute(
-                f"INSERT INTO {ext} (item_id, {','.join(ev.keys())}) "
+                f"INSERT INTO {ext_table(ext)} (item_id, {','.join(ev.keys())}) "
                 f"VALUES (?, {','.join('?' * len(ev))})",
                 [cur.lastrowid, *ev.values()],
             )
     conn.commit()
-    rec = row_to_dict(conn.execute("SELECT * FROM items WHERE id=?", (cur.lastrowid,)).fetchone())
+    rec = row_to_dict(conn.execute("SELECT * FROM shop_items WHERE id=?", (cur.lastrowid,)).fetchone())
     conn.close()
     print(f"✅ 已记录 #{rec['id']}  {rec['name']}  {fmt_money(rec['price'], rec['currency'])}"
           f"  [{rec['category']}]  {stars(rec['rating'])}")
@@ -707,7 +720,7 @@ def cmd_add(args):
 def fetch(args=None, where=None, params=None, order="purchase_date DESC, id DESC", limit=None):
     conn = connect()
     joins, ext_cols = ext_join_sql()
-    sql = f"SELECT items.*, {ext_cols} FROM items {joins}"
+    sql = f"SELECT shop_items.*, {ext_cols} FROM shop_items {joins}"
     conds, ps = [], []
     scope = user_scope()
     if scope:
@@ -766,7 +779,7 @@ def cmd_search(args):
 def cmd_stats(args):
     conn = connect()
     scope = user_scope()
-    sql = "SELECT * FROM items"
+    sql = "SELECT * FROM shop_items"
     params = []
     if scope:
         sql += f" WHERE {scope[0]}"
@@ -901,12 +914,12 @@ def cmd_update(args):
     conn = connect()
     joins, ext_cols = ext_join_sql()
     scope = user_scope()
-    where = "items.id=?"
+    where = "shop_items.id=?"
     params = [args.id]
     if scope:
         where += f" AND {scope[0]}"
         params += list(scope[1])
-    row = conn.execute(f"SELECT items.*, {ext_cols} FROM items {joins} WHERE {where}", params).fetchone()
+    row = conn.execute(f"SELECT shop_items.*, {ext_cols} FROM shop_items {joins} WHERE {where}", params).fetchone()
     if not row:
         sys.exit(f"[error] 未找到 #{args.id}")
     if args.rating is not None:
@@ -980,7 +993,7 @@ def cmd_update(args):
         common_values.append(args.id)
         if scope:
             common_values += list(scope[1])
-        conn.execute(f"UPDATE items SET {', '.join(common_fields)} WHERE id = ?{(' AND ' + scope[0]) if scope else ''}", common_values)
+        conn.execute(f"UPDATE shop_items SET {', '.join(common_fields)} WHERE id = ?{(' AND ' + scope[0]) if scope else ''}", common_values)
     # 同款多口味对齐：本条的分数变了，缺表兄弟口味的继承分也要同步
     if common_fields:
         health_group.align_one(conn, args.id)
@@ -1025,7 +1038,7 @@ def cmd_delete(args):
             sys.exit("[error] 清空全部数据需要追加 --yes")
         for t in EXT_SCHEMAS:
             conn.execute(f"DELETE FROM {t}")
-        conn.execute("DELETE FROM items")
+        conn.execute("DELETE FROM shop_items")
         conn.execute("DELETE FROM sqlite_sequence WHERE name='items'")
         conn.commit()
         conn.close()
@@ -1036,7 +1049,7 @@ def cmd_delete(args):
         params = [args.id] + (list(scope[1]) if scope else [])
         for t in EXT_SCHEMAS:
             conn.execute(f"DELETE FROM {t} WHERE item_id=?", (args.id,))
-        conn.execute(f"DELETE FROM items WHERE {cond}", params)
+        conn.execute(f"DELETE FROM shop_items WHERE {cond}", params)
         conn.commit()
         conn.close()
         print(f"已删除 #{args.id}")
@@ -1236,7 +1249,7 @@ def set_current_user(token):
         return
     conn = db.connect()
     try:
-        r = conn.execute("SELECT id FROM users WHERE token=?", (token,)).fetchone()
+        r = conn.execute("SELECT id FROM user_users WHERE token=?", (token,)).fetchone()
     finally:
         conn.close()
     if not r:

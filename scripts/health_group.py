@@ -48,7 +48,7 @@ def align_groups(conn, dry_run=False, group=None, user_id=None, overrides=None):
     返回 [(item_id, old_score, new_score)]，dry_run 时不写库。
     """
     sql = ("SELECT id, user_id, product_group, name, health_score, health_reason "
-           "FROM items WHERE product_group IS NOT NULL AND TRIM(product_group) <> ''")
+           "FROM shop_items WHERE product_group IS NOT NULL AND TRIM(product_group) <> ''")
     args = []
     if group:
         sql += " AND product_group = ?"
@@ -104,7 +104,7 @@ def align_groups(conn, dry_run=False, group=None, user_id=None, overrides=None):
             changes.append((r["id"], r["health_score"], ref_score))
             if not dry_run:
                 conn.execute(
-                    "UPDATE items SET health_score=?, health_level=?, health_reason=? WHERE id=?",
+                    "UPDATE shop_items SET health_score=?, health_level=?, health_reason=? WHERE id=?",
                     (ref_score, lv, reason, r["id"]))
     if changes and not dry_run:
         conn.commit()
@@ -114,7 +114,7 @@ def align_groups(conn, dry_run=False, group=None, user_id=None, overrides=None):
 def align_one(conn, item_id):
     """单条写入后调用：只对齐该条所属分组，返回变更列表。"""
     row = conn.execute(
-        "SELECT user_id, product_group FROM items WHERE id=?", (item_id,)).fetchone()
+        "SELECT user_id, product_group FROM shop_items WHERE id=?", (item_id,)).fetchone()
     if not row or not row["product_group"] or not str(row["product_group"]).strip():
         return []
     return align_groups(conn, group=str(row["product_group"]).strip(),

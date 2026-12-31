@@ -115,7 +115,7 @@ def reset_test_password():
     salt = secrets.token_hex(16)
     h = hashlib.pbkdf2_hmac("sha256", TEST_PASSWORD.encode(), bytes.fromhex(salt), 120_000)
     val = f"pbkdf2_sha256${salt}${h.hex()}"
-    sql_exec(SHOP_DB, "UPDATE users SET password_hash=? WHERE username='xmcioy'", (val,))
+    sql_exec(SHOP_DB, "UPDATE user_users SET password_hash=? WHERE username='xmcioy'", (val,))
     return len(val.split("$"))
 
 
@@ -228,7 +228,7 @@ def main():
         codes2 == 0 and ("无需迁移" in out2 or "迁移完成：0 个用户" in out2))
 
     # ---------- 5. 迁移效果 ----------
-    rows = sql(UTIL_DB, "SELECT user_id, COUNT(*) FROM bills_water GROUP BY user_id")
+    rows = sql(UTIL_DB, "SELECT user_id, COUNT(*) FROM util_bills_water GROUP BY user_id")
     rec("F0", "业务表 user_id 已对齐统一 id", "原 user_id=1 的水费账单已落到 4",
         f"bills_water 分布={rows}", all(r[0] in (4, 27) for r in rows) and any(r[0] == 4 for r in rows))
 
@@ -261,12 +261,12 @@ def main():
 
     s, h, raw, js = req("POST", "/api/update", {"id": new_id, "price": 33.3}, cookie=COOKIE)
     rec("G3", "购物：修改记录 POST /api/update", "200", f"{s}", s == 200)
-    row = sql(SHOP_DB, "SELECT price FROM items WHERE id=?", (new_id,))
-    rec("G4", "购物：修改已落库", "items.price=33.3", f"price={row[0][0] if row else None}",
+    row = sql(SHOP_DB, "SELECT price FROM shop_items WHERE id=?", (new_id,))
+    rec("G4", "购物：修改已落库", "shop_items.price=33.3", f"price={row[0][0] if row else None}",
         bool(row) and abs(float(row[0][0]) - 33.3) < 1e-6)
 
     s, h, raw, js = req("POST", "/api/delete", {"id": new_id}, cookie=COOKIE)
-    left = sql(SHOP_DB, "SELECT COUNT(*) FROM items WHERE id=?", (new_id,))[0][0]
+    left = sql(SHOP_DB, "SELECT COUNT(*) FROM shop_items WHERE id=?", (new_id,))[0][0]
     rec("G5", "购物：删除记录 POST /api/delete", "200 且库中已无该行",
         f"{s} 剩余行={left}", s == 200 and left == 0)
 
@@ -301,8 +301,8 @@ def main():
                           "usage": 12.5, "amount": 99.9,
                           "confirm_overwrite": True, "replace": True},
                          cookie=COOKIE)
-    amt = sql(UTIL_DB, "SELECT amount FROM bills_water WHERE bill_month=? AND family_id="
-                       "(SELECT id FROM families WHERE name=? AND user_id=4)", (month, fam_name))
+    amt = sql(UTIL_DB, "SELECT amount FROM util_bills_water WHERE bill_month=? AND family_id="
+                       "(SELECT id FROM util_families WHERE name=? AND user_id=4)", (month, fam_name))
     rec("H4", "水电：确认覆盖保存", "200 且金额改为 99.9",
         f"{s} amount={amt[0][0] if amt else None}",
         s == 200 and bool(amt) and abs(float(amt[0][0]) - 99.9) < 1e-6)
@@ -325,13 +325,13 @@ def main():
     # 删除账单（复用 utility.delete_bill 业务层，等价于 CLI `utility.py delete <id>`）
     env = os.environ.copy()
     env.update({"UL_APP_DIR": str(UTIL_APP), "UL_DB": str(UTIL_DB), "UL_BACKEND": "sqlite"})
-    bid_row = sql(UTIL_DB, "SELECT id FROM bills_water WHERE bill_month=? AND user_id=4", (month,))
+    bid_row = sql(UTIL_DB, "SELECT id FROM util_bills_water WHERE bill_month=? AND user_id=4", (month,))
     bid = bid_row[0][0] if bid_row else 0
     p = subprocess.run([sys.executable, "-c", (
         "import sys;sys.path.insert(0,'.');import utility as U;"
         f"print('deleted', U.delete_bill({bid}, user='xmcioy'))")],
         cwd=str(REPO / "utility" / "scripts"), env=env, capture_output=True, text=True, timeout=60)
-    left = sql(UTIL_DB, "SELECT COUNT(*) FROM bills_water WHERE bill_month=? AND user_id=4", (month,))[0][0]
+    left = sql(UTIL_DB, "SELECT COUNT(*) FROM util_bills_water WHERE bill_month=? AND user_id=4", (month,))[0][0]
     rec("H8", "水电：删除账单（utility.delete_bill 通道）", "库中该条账单消失",
         f"rc={p.returncode} deleted={'True' in p.stdout} 剩余={left} err={(p.stderr.strip()[:120])}",
         p.returncode == 0 and left == 0, f"bill_id={bid}")

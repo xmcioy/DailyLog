@@ -58,7 +58,7 @@ import db_backend as D  # noqa: E402
 BILL_TABLES = ("bills_water", "bills_electric", "bills_gas")
 
 DDL_SQLITE = """
-CREATE TABLE IF NOT EXISTS bill_tiers (
+CREATE TABLE IF NOT EXISTS util_bill_tiers (
     id               INTEGER PRIMARY KEY AUTOINCREMENT,
     bill_type        TEXT NOT NULL,
     bill_id          INTEGER NOT NULL,
@@ -80,7 +80,7 @@ CREATE TABLE IF NOT EXISTS bill_tiers (
 """
 
 DDL_MYSQL = """
-CREATE TABLE IF NOT EXISTS bill_tiers (
+CREATE TABLE IF NOT EXISTS util_bill_tiers (
     id               BIGINT NOT NULL AUTO_INCREMENT,
     bill_type        VARCHAR(16) NOT NULL,
     bill_id          BIGINT NOT NULL,
@@ -239,7 +239,7 @@ def _fix_tier_detail(conn):
     """
     changed = 0
     rows = conn.execute(
-        "SELECT id, tier_detail FROM bills_electric WHERE tier_detail IS NOT NULL").fetchall()
+        "SELECT id, tier_detail FROM util_bills_electric WHERE tier_detail IS NOT NULL").fetchall()
     for r in rows:
         try:
             data = json.loads(r["tier_detail"])
@@ -267,7 +267,7 @@ def _fix_tier_detail(conn):
                         d[f] = v
                         dirty = True
         if dirty:
-            conn.execute("UPDATE bills_electric SET tier_detail=? WHERE id=?",
+            conn.execute("UPDATE util_bills_electric SET tier_detail=? WHERE id=?",
                          (json.dumps(data, ensure_ascii=False), r["id"]))
             changed += 1
 
@@ -303,12 +303,12 @@ def _fix_tier_detail(conn):
 def _backfill_pufa(conn):
     """回填浦发虹湾 2026-10 电费 + 两档 tiers（幂等）。返回状态描述。"""
     fam = conn.execute(
-        "SELECT id, user_id FROM families WHERE name=?", (PUFA_BILL["family"],)).fetchone()
+        "SELECT id, user_id FROM util_families WHERE name=?", (PUFA_BILL["family"],)).fetchone()
     if fam is None:
         return f"skip（未找到家庭 {PUFA_BILL['family']}）"
     fid, uid = fam["id"], fam["user_id"]
     existing = conn.execute(
-        "SELECT id FROM bills_electric WHERE family_id=? AND bill_month=?",
+        "SELECT id FROM util_bills_electric WHERE family_id=? AND bill_month=?",
         (fid, PUFA_BILL["month"])).fetchone()
     cols = ["usage", "unit_price", "peak_usage", "peak_price", "valley_usage",
             "valley_price", "base_amount", "surcharge_amount", "billing_mode",
@@ -317,22 +317,22 @@ def _backfill_pufa(conn):
     if existing:
         bid = existing["id"]
         conn.execute(
-            f"UPDATE bills_electric SET {', '.join(c + '=?' for c in cols)} WHERE id=?",
+            f"UPDATE util_bills_electric SET {', '.join(c + '=?' for c in cols)} WHERE id=?",
             vals + [bid])
         action = "updated"
     else:
         conn.execute(
-            f"INSERT INTO bills_electric(family_id, user_id, bill_month, {', '.join(cols)}) "
+            f"INSERT INTO util_bills_electric(family_id, user_id, bill_month, {', '.join(cols)}) "
             f"VALUES (?,?,?,{', '.join('?' for _ in cols)})",
             [fid, uid, PUFA_BILL["month"]] + vals)
         bid = conn.execute(
-            "SELECT id FROM bills_electric WHERE family_id=? AND bill_month=?",
+            "SELECT id FROM util_bills_electric WHERE family_id=? AND bill_month=?",
             (fid, PUFA_BILL["month"])).fetchone()["id"]
         action = "inserted"
-    conn.execute("DELETE FROM bill_tiers WHERE bill_type='electric' AND bill_id=?", (bid,))
+    conn.execute("DELETE FROM util_bill_tiers WHERE bill_type='electric' AND bill_id=?", (bid,))
     for t in PUFA_TIERS:
         conn.execute(
-            "INSERT INTO bill_tiers(bill_type, bill_id, tier_no, tier_name, usage, "
+            "INSERT INTO util_bill_tiers(bill_type, bill_id, tier_no, tier_name, usage, "
             "peak_price, valley_price, surcharge_unit, surcharge_amount, amount, source) "
             "VALUES ('electric', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'bill')",
             (bid, t["tier_no"], t["tier_name"], t["usage"], t["peak_price"],
@@ -400,7 +400,7 @@ def main():
         bad = conn.execute(
             "SELECT t.bill_id AS bill_id, b.amount AS amount, b.base_amount AS base_amount, "
             "       b.surcharge_amount AS surcharge_amount, SUM(t.surcharge_amount) AS s "
-            "FROM bill_tiers t JOIN bills_electric b ON b.id=t.bill_id "
+            "FROM util_bill_tiers t JOIN util_bills_electric b ON b.id=t.bill_id "
             "WHERE t.bill_type='electric' GROUP BY t.bill_id, b.amount, "
             "      b.base_amount, b.surcharge_amount "
             "HAVING ABS(b.base_amount + SUM(t.surcharge_amount) - b.amount) > 0.01"

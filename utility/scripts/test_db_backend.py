@@ -38,7 +38,7 @@ def check(name, ok, detail=""):
 def t_dialect():
     print("1. _mysql_sql 方言翻译")
     # 基础替换
-    s = db_backend._mysql_sql("SELECT id, usage FROM bills_water WHERE family_id=? AND bill_month=?")
+    s = db_backend._mysql_sql("SELECT id, usage FROM util_bills_water WHERE family_id=? AND bill_month=?")
     check("占位符 ? -> %s", "%s" in s and "?" not in s, s)
     check("usage 加反引号", "`usage`" in s)
     check("AUTOINCREMENT -> AUTO_INCREMENT",

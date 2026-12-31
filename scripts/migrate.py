@@ -64,21 +64,21 @@ def main():
     try:
         # 旧数据归属：优先给未删除的管理员，没有就给任意未删除用户
         row = conn.execute(
-            "SELECT id, token, username FROM users WHERE is_admin=1 AND deleted_at IS NULL "
+            "SELECT id, token, username FROM user_users WHERE is_admin=1 AND deleted_at IS NULL "
             "ORDER BY id LIMIT 1").fetchone()
         if row is None:
             row = conn.execute(
-                "SELECT id, token, username FROM users WHERE deleted_at IS NULL "
+                "SELECT id, token, username FROM user_users WHERE deleted_at IS NULL "
                 "ORDER BY id LIMIT 1").fetchone()
         if row is None:
             print("[初始化] 没有可用用户，跳过数据归属")
             return
         admin_id, token, admin_name = row
-        n = conn.execute("UPDATE items SET user_id=? WHERE user_id IS NULL",
+        n = conn.execute("UPDATE shop_items SET user_id=? WHERE user_id IS NULL",
                          (admin_id,)).fetchone()
         # 默认设置（清理旧模型配置键，仅保留非模型配置项）
-        conn.execute("INSERT OR IGNORE INTO settings (skey, value) VALUES ('allow_register', '0')")
-        conn.execute("DELETE FROM settings WHERE skey IN "
+        conn.execute("INSERT OR IGNORE INTO shop_settings (skey, value) VALUES ('allow_register', '0')")
+        conn.execute("DELETE FROM shop_settings WHERE skey IN "
                      "('model_base_url','model_api_key','model_name')")
         conn.commit()
     finally:

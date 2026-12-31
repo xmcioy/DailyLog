@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """
 UtilityLog 水电气账单数据管理脚本（0.3 双后端版）
-- 多用户隔离（users + families.user_id + bills_*.user_id）
+- 多用户隔离（users + util_families.user_id + bills_*.user_id）
 - 后端：SQLite 默认（<APP_DIR>/data/utility.db），MySQL 可选（UL_BACKEND=mysql + db_config.json）
 - 运行目录：UL_APP_DIR（优先）→ UL_ROOT → 仓库根；配置凭据 auth_config.json 位于运行目录
 - 支持 add / list / update / delete / add-family / list-users / init
@@ -77,8 +77,8 @@ def user_id_by_name(username):
     """用户名 → 统一用户 id（业务表 user_id 一律用这个值）。
 
     0.7.0 起用户身份的唯一来源是 ShoppingLog 的 users 表，本地只留一张
-    ``unified_users`` 镜像（id 与主站一致）。业务 SQL 里的 families.user_id /
-    bills_*.user_id / family_members.user_id 全部按这个 id 存，
+    ``unified_users`` 镜像（id 与主站一致）。业务 SQL 里的 util_families.user_id /
+    bills_*.user_id / util_family_members.user_id 全部按这个 id 存，
     所以这里先查镜像、再退回历史 users 表（迁移脚本执行前的老库）。
     """
     if not username:
@@ -86,13 +86,13 @@ def user_id_by_name(username):
     conn = get_conn()
     try:
         try:
-            row = conn.execute("SELECT id FROM unified_users WHERE username=?",
+            row = conn.execute("SELECT id FROM user_unified_users WHERE username=?",
                                (username,)).fetchone()
         except Exception:
             row = None   # 镜像表还没建（未跑迁移的老库）
         if row is not None:
             return row["id"]
-        row = conn.execute("SELECT id FROM users WHERE username=?", (username,)).fetchone()
+        row = conn.execute("SELECT id FROM user_users WHERE username=?", (username,)).fetchone()
         return row["id"] if row else None
     finally:
         conn.close()
@@ -145,7 +145,7 @@ def register_user(username, password, display_name=None):
         sys.exit(1)
     conn = get_conn()
     try:
-        cur = conn.execute("INSERT INTO users(username, password_hash, display_name) VALUES (?,?,?)",
+        cur = conn.execute("INSERT INTO user_users(username, password_hash, display_name) VALUES (?,?,?)",
                            (username, hash_password(password), display_name or username))
         conn.commit()
         print(f"user registered: {username} (id={cur.lastrowid})")
@@ -174,19 +174,19 @@ def add_family(name, user):
     try:
         # 幂等：同一用户名下同名家庭只建一次
         row = conn.execute(
-            "SELECT id FROM families WHERE name=? AND user_id=?", (name, uid)).fetchone()
+            "SELECT id FROM util_families WHERE name=? AND user_id=?", (name, uid)).fetchone()
         if row is not None:
             fid = row["id"]
             print(f"family already exists: {name} (id={fid})")
             return fid, False
-        cur = conn.execute("INSERT INTO families(name, user_id) VALUES (?,?)", (name, uid))
+        cur = conn.execute("INSERT INTO util_families(name, user_id) VALUES (?,?)", (name, uid))
         fid = cur.lastrowid
         # 拥有者也写入 family_members，便于统一用 family_id JOIN 判权限
         conn.execute(
-            "INSERT INTO family_members(family_id, user_id, role) VALUES (?,?,?)"
+            "INSERT INTO util_family_members(family_id, user_id, role) VALUES (?,?,?)"
             " ON DUPLICATE KEY UPDATE role=role"
             if db_backend.get_backend() == "mysql" else
-            "INSERT OR IGNORE INTO family_members(family_id, user_id, role) VALUES (?,?,?)",
+            "INSERT OR IGNORE INTO util_family_members(family_id, user_id, role) VALUES (?,?,?)",
             (fid, uid, "owner"))
         conn.commit()
         print(f"family added: {name} (id={fid}, user={user})")
@@ -206,8 +206,8 @@ def visible_family_ids(user):
     conn = get_conn()
     try:
         rows = conn.execute(
-            "SELECT DISTINCT f.id FROM families f "
-            "LEFT JOIN family_members m ON m.family_id = f.id "
+            "SELECT DISTINCT f.id FROM util_families f "
+            "LEFT JOIN util_family_members m ON m.family_id = f.id "
             "WHERE f.user_id = ? OR m.user_id = ? ORDER BY f.id",
             (uid, uid)).fetchall()
         return [r["id"] for r in rows]
@@ -223,7 +223,7 @@ def owned_family_ids(user):
     conn = get_conn()
     try:
         rows = conn.execute(
-            "SELECT id FROM families WHERE user_id=? ORDER BY id", (uid,)).fetchall()
+            "SELECT id FROM util_families WHERE user_id=? ORDER BY id", (uid,)).fetchall()
         return [r["id"] for r in rows]
     finally:
         conn.close()
@@ -246,7 +246,7 @@ def user_names(ids):
         ph = ",".join("?" * len(plain))
         try:
             rows = conn.execute(
-                f"SELECT id, username, display_name FROM unified_users WHERE id IN ({ph})",
+                f"SELECT id, username, display_name FROM user_unified_users WHERE id IN ({ph})",
                 plain).fetchall()
         except Exception:
             rows = []
@@ -257,7 +257,7 @@ def user_names(ids):
         if missing:
             ph2 = ",".join("?" * len(missing))
             for r in conn.execute(
-                    f"SELECT id, username, display_name FROM users WHERE id IN ({ph2})",
+                    f"SELECT id, username, display_name FROM user_users WHERE id IN ({ph2})",
                     missing).fetchall():
                 out[int(r["id"])] = {"username": r["username"],
                                      "display_name": r["display_name"]}
@@ -281,8 +281,8 @@ def list_families(user):
         rows = conn.execute(
             "SELECT f.id, f.name, f.user_id, "
             "       COALESCE(m.role, CASE WHEN f.user_id = ? THEN 'owner' ELSE 'member' END) AS role "
-            "FROM families f "
-            "LEFT JOIN family_members m ON m.family_id = f.id AND m.user_id = ? "
+            "FROM util_families f "
+            "LEFT JOIN util_family_members m ON m.family_id = f.id AND m.user_id = ? "
             "WHERE f.user_id = ? OR m.user_id = ? "
             "ORDER BY f.id",
             (uid, uid, uid, uid)).fetchall()
@@ -305,8 +305,8 @@ def family_id_by_name(name, user):
     conn = get_conn()
     try:
         row = conn.execute(
-            "SELECT f.id FROM families f "
-            "LEFT JOIN family_members m ON m.family_id = f.id "
+            "SELECT f.id FROM util_families f "
+            "LEFT JOIN util_family_members m ON m.family_id = f.id "
             "WHERE f.name = ? AND (f.user_id = ? OR m.user_id = ?) "
             "ORDER BY CASE WHEN f.user_id = ? THEN 0 ELSE 1 END, f.id LIMIT 1",
             (name, uid, uid, uid)).fetchone()
@@ -331,18 +331,18 @@ def share_family(family_id, to_user, by_user=None):
     conn = get_conn()
     try:
         fam = conn.execute(
-            "SELECT id, name, user_id FROM families WHERE id=?", (family_id,)).fetchone()
+            "SELECT id, name, user_id FROM util_families WHERE id=?", (family_id,)).fetchone()
         if fam is None:
             return False, f"家庭不存在: id={family_id}"
         if fam["user_id"] != uid:
             return False, "只有家庭拥有者可以共享该家庭"
         exists = conn.execute(
-            "SELECT 1 FROM family_members WHERE family_id=? AND user_id=?",
+            "SELECT 1 FROM util_family_members WHERE family_id=? AND user_id=?",
             (family_id, target)).fetchone()
         if exists:
             return False, f"该家庭已共享给 {to_user}"
         conn.execute(
-            "INSERT INTO family_members(family_id, user_id, role) VALUES (?,?,?)",
+            "INSERT INTO util_family_members(family_id, user_id, role) VALUES (?,?,?)",
             (family_id, target, "member"))
         conn.commit()
         return True, f"已将「{fam['name']}」共享给 {to_user}（同等管理权限）"
@@ -359,7 +359,7 @@ def unshare_family(family_id, from_user, by_user=None):
     conn = get_conn()
     try:
         fam = conn.execute(
-            "SELECT id, name, user_id FROM families WHERE id=?", (family_id,)).fetchone()
+            "SELECT id, name, user_id FROM util_families WHERE id=?", (family_id,)).fetchone()
         if fam is None:
             return False, f"家庭不存在: id={family_id}"
         if fam["user_id"] != uid:
@@ -367,7 +367,7 @@ def unshare_family(family_id, from_user, by_user=None):
         if fam["user_id"] == target:
             return False, "不能移除家庭拥有者"
         cur = conn.execute(
-            "DELETE FROM family_members WHERE family_id=? AND user_id=?",
+            "DELETE FROM util_family_members WHERE family_id=? AND user_id=?",
             (family_id, target))
         conn.commit()
         if cur.rowcount == 0:
@@ -384,14 +384,14 @@ def list_family_members(family_id, by_user=None):
     try:
         # 成员身份校验
         ok = conn.execute(
-            "SELECT 1 FROM families f LEFT JOIN family_members m ON m.family_id=f.id "
+            "SELECT 1 FROM util_families f LEFT JOIN util_family_members m ON m.family_id=f.id "
             "WHERE f.id=? AND (f.user_id=? OR m.user_id=?)",
             (family_id, uid, uid)).fetchone()
         if ok is None:
             return []
         rows = conn.execute(
             "SELECT m.user_id, m.role, m.created_at "
-            "FROM family_members m "
+            "FROM util_family_members m "
             "WHERE m.family_id=? ORDER BY CASE m.role WHEN 'owner' THEN 0 ELSE 1 END, m.user_id",
             (family_id,)).fetchall()
         records = [dict(r) for r in rows]
@@ -414,13 +414,13 @@ def list_users():
     try:
         try:
             rows = conn.execute(
-                "SELECT id, username, display_name, is_active FROM unified_users "
+                "SELECT id, username, display_name, is_active FROM user_unified_users "
                 "ORDER BY id").fetchall()
         except Exception:
             rows = []
         if not rows:
             rows = conn.execute(
-                "SELECT id, username, display_name, is_active FROM users "
+                "SELECT id, username, display_name, is_active FROM user_users "
                 "ORDER BY id").fetchall()
         return [dict(r) for r in rows]
     finally:
@@ -428,9 +428,9 @@ def list_users():
 
 
 TABLE_BY_TYPE = {
-    "water": "bills_water",
-    "electric": "bills_electric",
-    "gas": "bills_gas",
+    "water": "util_bills_water",
+    "electric": "util_bills_electric",
+    "gas": "util_bills_gas",
 }
 
 # 各表可写字段集合（不含 id / family_id / user_id / bill_month / created_at）
@@ -621,7 +621,7 @@ _TIER_NAMES = {1: "第一档", 2: "第二档", 3: "第三档", 4: "第四档", 5
 def _tiers_for(conn, btype, bid):
     """读取某账单的全部档位（按 tier_no 升序），返回 list[dict]"""
     rows = conn.execute(
-        "SELECT * FROM bill_tiers WHERE bill_type=? AND bill_id=? ORDER BY tier_no",
+        "SELECT * FROM util_bill_tiers WHERE bill_type=? AND bill_id=? ORDER BY tier_no",
         (btype, bid)).fetchall()
     out = []
     for r in rows:
@@ -644,7 +644,7 @@ def load_bill_tiers(bid, btype=None, conn=None):
         types = (btype,) if btype else VALID_TYPES
         if btype is None:
             hits = [t for t in types
-                    if c.execute("SELECT 1 FROM bill_tiers WHERE bill_type=? AND bill_id=?"
+                    if c.execute("SELECT 1 FROM util_bill_tiers WHERE bill_type=? AND bill_id=?"
                                  " LIMIT 1", (t, bid)).fetchone()]
             if len(hits) != 1:
                 return []
@@ -663,12 +663,12 @@ def _tier_surcharge_sum(tiers):
 
 def _save_bill_tiers(conn, btype, bid, tiers):
     """整组替换某账单的档位（先删后插），返回写入条数。"""
-    conn.execute("DELETE FROM bill_tiers WHERE bill_type=? AND bill_id=?", (btype, bid))
+    conn.execute("DELETE FROM util_bill_tiers WHERE bill_type=? AND bill_id=?", (btype, bid))
     n = 0
     for t in tiers or []:
         vals = [btype, bid] + [t.get(k) for k in TIER_FIELDS[2:]]
         conn.execute(
-            f"INSERT INTO bill_tiers({', '.join(TIER_FIELDS)}) "
+            f"INSERT INTO util_bill_tiers({', '.join(TIER_FIELDS)}) "
             f"VALUES ({', '.join('?' for _ in TIER_FIELDS)})", vals)
         n += 1
     return n
@@ -732,8 +732,8 @@ def family_name_exists_elsewhere(name, user):
     conn = get_conn()
     try:
         row = conn.execute(
-            "SELECT 1 FROM families f "
-            "LEFT JOIN family_members m ON m.family_id = f.id AND m.user_id = ? "
+            "SELECT 1 FROM util_families f "
+            "LEFT JOIN util_family_members m ON m.family_id = f.id AND m.user_id = ? "
             "WHERE f.name = ? AND f.user_id <> ? AND m.user_id IS NULL LIMIT 1",
             (uid, name, uid)).fetchone()
         return row is not None
@@ -968,7 +968,8 @@ def update_bill(bid, user=None, btype=None, warn_sink=None, **fields):
         else:
             print(f"bill {bid} not found (or not owned by user '{user}')")
         return False
-    btype = "water" if table == "bills_water" else ("electric" if table == "bills_electric" else "gas")
+    btype = ("water" if table == "util_bills_water"
+             else ("electric" if table == "util_bills_electric" else "gas"))
     allowed = set(TABLE_FIELDS[btype]) | {"bill_month"}
 
     def _cur(col):
@@ -1069,7 +1070,7 @@ def delete_bill(bid, user=None, btype=None):
         # 子表无外键级联（三表 id 空间独立，无法建单一外键），必须显式清理，
         # 否则删单后 bill_tiers 残留孤儿档位，会被下次同 id 新单误读。
         if cur.rowcount:
-            conn.execute("DELETE FROM bill_tiers WHERE bill_type=? AND bill_id=?",
+            conn.execute("DELETE FROM util_bill_tiers WHERE bill_type=? AND bill_id=?",
                          (btype, bid))
         conn.commit()
     finally:
@@ -1119,7 +1120,7 @@ UNION_COLS = """
            n.current_tier, n.tier_remaining, n.year_usage, n.tier_detail,
            n.bill_date, n.image, n.note, n.created_at,
            n.sewage_unit_price AS sewage_price
-    FROM bills_water n JOIN families f ON n.family_id=f.id
+    FROM util_bills_water n JOIN util_families f ON n.family_id=f.id
     UNION ALL
     SELECT n.id, n.family_id, f.name AS family, n.user_id, n.bill_month AS month,
            'electric' AS type, n.usage, n.usage_unit, n.amount,
@@ -1132,7 +1133,7 @@ UNION_COLS = """
            n.current_tier, n.tier_remaining, n.year_usage, n.tier_detail,
            n.bill_date, n.image, n.note, n.created_at,
            NULL AS sewage_price
-    FROM bills_electric n JOIN families f ON n.family_id=f.id
+    FROM util_bills_electric n JOIN util_families f ON n.family_id=f.id
     UNION ALL
     SELECT n.id, n.family_id, f.name AS family, n.user_id, n.bill_month AS month,
            'gas' AS type, n.usage, n.usage_unit, n.amount,
@@ -1145,7 +1146,7 @@ UNION_COLS = """
            n.current_tier, n.tier_remaining, n.year_usage, n.tier_detail,
            n.bill_date, n.image, n.note, n.created_at,
            NULL AS sewage_price
-    FROM bills_gas n JOIN families f ON n.family_id=f.id
+    FROM util_bills_gas n JOIN util_families f ON n.family_id=f.id
 """
 
 
@@ -1182,7 +1183,7 @@ def query_bills(user, where="", args=(), order="month DESC, type, id DESC"):
         for i in range(0, len(ids), 500):
             sub_sql, sub_args = _in_clause(ids[i:i + 500])
             for t in conn.execute(
-                    f"SELECT * FROM bill_tiers WHERE bill_type=? AND bill_id IN {sub_sql} "
+                    f"SELECT * FROM util_bill_tiers WHERE bill_type=? AND bill_id IN {sub_sql} "
                     f"ORDER BY tier_no", [btype] + sub_args).fetchall():
                 td = dict(t)
                 for k, v in td.items():

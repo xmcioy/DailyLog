@@ -199,16 +199,16 @@ def cleanup():
             e["MYSQL_PWD"] = cfg.get("password", "")
             for sql in [
                 # 三张费种表都要清（按家庭名定位，只删本次临时家庭的账单）
-                "DELETE bm FROM bills_water bm JOIN families f ON bm.family_id=f.id"
+                "DELETE bm FROM util_bills_water bm JOIN util_families f ON bm.family_id=f.id"
                 " WHERE f.name=%s" % repr(FAM),
-                "DELETE bm FROM bills_electric bm JOIN families f ON bm.family_id=f.id"
+                "DELETE bm FROM util_bills_electric bm JOIN util_families f ON bm.family_id=f.id"
                 " WHERE f.name=%s" % repr(FAM),
-                "DELETE bm FROM bills_gas bm JOIN families f ON bm.family_id=f.id"
+                "DELETE bm FROM util_bills_gas bm JOIN util_families f ON bm.family_id=f.id"
                 " WHERE f.name=%s" % repr(FAM),
-                "DELETE FROM family_members WHERE family_id IN"
-                " (SELECT id FROM families WHERE name=%s)" % repr(FAM),
-                "DELETE FROM families WHERE name=%s" % repr(FAM),
-                "DELETE FROM users WHERE username LIKE '%s%%'" % TAG,
+                "DELETE FROM util_family_members WHERE family_id IN"
+                " (SELECT id FROM util_families WHERE name=%s)" % repr(FAM),
+                "DELETE FROM util_families WHERE name=%s" % repr(FAM),
+                "DELETE FROM user_users WHERE username LIKE '%s%%'" % TAG,
             ]:
                 subprocess.run([mysql, "-h" + str(cfg.get("host", "127.0.0.1")),
                                 "-P" + str(cfg.get("port", 9306)),
@@ -633,7 +633,7 @@ def run_all():
     w6 = Web()
     w6.post("/login", {"user": U_A, "pass": PASS_A2})
     code, body = w6.get("/settings.html")
-    check("已登录访问 /settings.html", code == 200 and "API" in body, "code=%s" % code)
+    check("已登录访问 /shop_settings.html", code == 200 and "API" in body, "code=%s" % code)
     code, body = w6.get("/")
     check("已登录访问首页", code == 200, "code=%s" % code)
     code, body = w6.get("/data.js")

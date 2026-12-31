@@ -403,24 +403,24 @@ def _upsert(conn, user):
     name = str(user["username"])
     disp = user.get("display_name") or name
     active = int(user.get("is_active", 1) or 0) or 1
-    row = conn.execute("SELECT id FROM unified_users WHERE id=?", (uid,)).fetchone()
+    row = conn.execute("SELECT id FROM user_unified_users WHERE id=?", (uid,)).fetchone()
     if row is None:
         try:
             conn.execute(
-                "INSERT INTO unified_users(id, username, display_name, is_active) VALUES (?,?,?,?)",
+                "INSERT INTO user_unified_users(id, username, display_name, is_active) VALUES (?,?,?,?)",
                 (uid, name, disp, active),
             )
         except Exception:
             # 可能是 username 已被别的 id 占用（迁移前的历史映射），退化为更新
             conn.execute(
-                "UPDATE unified_users SET display_name=?, is_active=? WHERE username=?",
+                "UPDATE user_unified_users SET display_name=?, is_active=? WHERE username=?",
                 (disp, active, name),
             )
         return
     # 同一 username 若历史映射到别的 id，以 ShoppingLog 为准对齐
-    conn.execute("DELETE FROM unified_users WHERE username=? AND id<>?", (name, uid))
+    conn.execute("DELETE FROM user_unified_users WHERE username=? AND id<>?", (name, uid))
     conn.execute(
-        "UPDATE unified_users SET username=?, display_name=?, is_active=? WHERE id=?",
+        "UPDATE user_unified_users SET username=?, display_name=?, is_active=? WHERE id=?",
         (name, disp, active, uid),
     )
 
@@ -432,14 +432,14 @@ def unified_user_by_name(username):
     conn = db_backend.get_conn()
     try:
         row = conn.execute(
-            "SELECT id, username, display_name, is_active FROM unified_users WHERE username=?",
+            "SELECT id, username, display_name, is_active FROM user_unified_users WHERE username=?",
             (username,),
         ).fetchone()
         if row is not None:
             return dict(row)
         # 兜底：映射表还没被懒同步命中（例如迁移脚本尚未执行的历史账号）
         row = conn.execute(
-            "SELECT id, username, display_name, is_active FROM users WHERE username=?",
+            "SELECT id, username, display_name, is_active FROM user_users WHERE username=?",
             (username,),
         ).fetchone()
         return dict(row) if row is not None else None
@@ -453,13 +453,13 @@ def unified_user_by_id(uid):
     conn = db_backend.get_conn()
     try:
         row = conn.execute(
-            "SELECT id, username, display_name, is_active FROM unified_users WHERE id=?",
+            "SELECT id, username, display_name, is_active FROM user_unified_users WHERE id=?",
             (int(uid),),
         ).fetchone()
         if row is not None:
             return dict(row)
         row = conn.execute(
-            "SELECT id, username, display_name, is_active FROM users WHERE id=?",
+            "SELECT id, username, display_name, is_active FROM user_users WHERE id=?",
             (int(uid),),
         ).fetchone()
         return dict(row) if row is not None else None
@@ -472,11 +472,11 @@ def list_unified_users(exclude_id=None, active_only=True):
     conn = db_backend.get_conn()
     try:
         rows = conn.execute(
-            "SELECT id, username, display_name, is_active FROM unified_users ORDER BY id"
+            "SELECT id, username, display_name, is_active FROM user_unified_users ORDER BY id"
         ).fetchall()
         if not rows:
             rows = conn.execute(
-                "SELECT id, username, display_name, is_active FROM users ORDER BY id"
+                "SELECT id, username, display_name, is_active FROM user_users ORDER BY id"
             ).fetchall()
     finally:
         conn.close()
@@ -500,7 +500,7 @@ def ensure_mapping_table(conn=None):
     try:
         if db_backend.get_backend() == "mysql":
             conn.execute(
-                "CREATE TABLE IF NOT EXISTS unified_users ("
+                "CREATE TABLE IF NOT EXISTS user_unified_users ("
                 " id BIGINT NOT NULL,"
                 " username VARCHAR(64) NOT NULL,"
                 " display_name VARCHAR(128),"
@@ -511,7 +511,7 @@ def ensure_mapping_table(conn=None):
             )
         else:
             conn.execute(
-                "CREATE TABLE IF NOT EXISTS unified_users ("
+                "CREATE TABLE IF NOT EXISTS user_unified_users ("
                 " id INTEGER PRIMARY KEY,"
                 " username TEXT NOT NULL UNIQUE,"
                 " display_name TEXT,"

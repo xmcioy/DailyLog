@@ -79,7 +79,7 @@ EXIT_ERR = 1
 
 # 台账表：记录哪些历史 Key 已经被收编（幂等依据之一）
 LEDGER_DDL_MYSQL = (
-    "CREATE TABLE IF NOT EXISTS imported_apikeys ("
+    "CREATE TABLE IF NOT EXISTS user_imported_apikeys ("
     " id INT NOT NULL AUTO_INCREMENT,"
     " source VARCHAR(32) NOT NULL,"
     " source_id BIGINT,"
@@ -92,7 +92,7 @@ LEDGER_DDL_MYSQL = (
     ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
 )
 LEDGER_DDL_SQLITE = (
-    "CREATE TABLE IF NOT EXISTS imported_apikeys ("
+    "CREATE TABLE IF NOT EXISTS user_imported_apikeys ("
     " id INTEGER PRIMARY KEY AUTOINCREMENT,"
     " source TEXT NOT NULL,"
     " source_id INTEGER,"
@@ -153,14 +153,14 @@ def load_sources(conn, sources):
         # 本地 mcp_apikeys：一用户多把 UUID4，0.7.1 起本地不再鉴权
         # username 必须以**统一身份**为准：0.7.0 迁移后 user_id 指向主站 id，
         # 本地历史 users 表的同一个 id 往往对应另一个人（实测 4 = xmcioy 还是
-        # deplogin 完全相反）。所以优先 JOIN unified_users 镜像表，旧库才回退 users。
+        # deplogin 完全相反）。所以优先 JOIN user_unified_users 镜像表，旧库才回退 users。
         rows = _rows(
             conn,
             "SELECT k.id AS id, k.api_key AS api_key, k.name AS name, "
             "       COALESCE(uu.username, u.username, '') AS username "
-            "FROM mcp_apikeys k "
-            "LEFT JOIN unified_users uu ON uu.id = k.user_id "
-            "LEFT JOIN users u ON u.id = k.user_id "
+            "FROM user_mcp_apikeys k "
+            "LEFT JOIN user_unified_users uu ON uu.id = k.user_id "
+            "LEFT JOIN user_users u ON u.id = k.user_id "
             "WHERE k.is_active = 1")
         for r in rows:
             items.append({
@@ -178,8 +178,8 @@ def load_sources(conn, sources):
             "       COALESCE(uu.username, u.username, '') AS username, "
             "       t.expires_at AS expires_at "
             "FROM api_tokens t "
-            "LEFT JOIN unified_users uu ON uu.id = t.user_id "
-            "LEFT JOIN users u ON u.id = t.user_id "
+            "LEFT JOIN user_unified_users uu ON uu.id = t.user_id "
+            "LEFT JOIN user_users u ON u.id = t.user_id "
             "WHERE t.scope = 'api' AND (t.expires_at IS NULL OR t.expires_at = '')")
         for r in rows:
             items.append({
@@ -215,7 +215,7 @@ def ensure_ledger(conn):
 
 def load_ledger(conn):
     done = set()
-    for r in _rows(conn, "SELECT key_sha256 FROM imported_apikeys"):
+    for r in _rows(conn, "SELECT key_sha256 FROM user_imported_apikeys"):
         done.add(str(_val(r, "key_sha256", 0) or ""))
     return done
 
@@ -362,7 +362,7 @@ def main(argv=None):
                         f"→ 主站 id={target_id}")
                 try:
                     conn.execute(
-                        "INSERT INTO imported_apikeys"
+                        "INSERT INTO user_imported_apikeys"
                         "(source, source_id, username, key_sha256, target_id) "
                         "VALUES (?,?,?,?,?)",
                         (it["source"], it["source_id"], it["username"], digest, target_id))

@@ -134,14 +134,14 @@ def bootstrap_admin(conn):
 
     返回 (username, password) 或 None（已有用户，跳过）。
     """
-    n = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+    n = conn.execute("SELECT COUNT(*) FROM user_users").fetchone()[0]
     if n:
         return None
     username = (os.environ.get("SHOPLOG_ADMIN_USER") or "admin").strip()[:32] or "admin"
     password = os.environ.get("SHOPLOG_ADMIN_PASSWORD") or gen_password()
     token = secrets.token_hex(TOKEN_BYTES)
     conn.execute(
-        "INSERT INTO users (username, password_hash, display_name, token, is_admin, "
+        "INSERT INTO user_users (username, password_hash, display_name, token, is_admin, "
         "is_active, created_at) VALUES (?,?,?,?,1,1,?)",
         (username, hash_password(password), username, token, now_str()),
     )
@@ -192,12 +192,12 @@ def ensure_schema():
     DB.parent.mkdir(parents=True, exist_ok=True)
     conn = db.connect()
     # 第一步：旧库先补齐新列（全新库此时表还不存在，函数直接跳过）
-    _add_missing_columns(conn, "users", [
+    _add_missing_columns(conn, "user_users", [
         ("is_active", "INTEGER DEFAULT 1"),
         ("deleted_at", "VARCHAR(32)"),
         ("apikey", "VARCHAR(64)"),
     ])
-    _add_missing_columns(conn, "items", [
+    _add_missing_columns(conn, "shop_items", [
         ("user_id", "INTEGER"),
         ("health_score", "REAL"),
         ("health_level", "TEXT"),
@@ -215,69 +215,69 @@ def ensure_schema():
         conn.close()
         shop.connect().close()
         conn = db.connect()
-    existing = {r[1] for r in conn.execute("PRAGMA table_info(items)")}
+    existing = {r[1] for r in conn.execute("PRAGMA table_info(shop_items)")}
     if "user_id" not in existing:
-        conn.execute("ALTER TABLE items ADD COLUMN user_id INTEGER")
+        conn.execute("ALTER TABLE shop_items ADD COLUMN user_id INTEGER")
     if "health_score" not in existing:
-        conn.execute("ALTER TABLE items ADD COLUMN health_score REAL")
+        conn.execute("ALTER TABLE shop_items ADD COLUMN health_score REAL")
     if "health_level" not in existing:
-        conn.execute("ALTER TABLE items ADD COLUMN health_level TEXT")
+        conn.execute("ALTER TABLE shop_items ADD COLUMN health_level TEXT")
     if "health_reason" not in existing:
-        conn.execute("ALTER TABLE items ADD COLUMN health_reason TEXT")
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_items_user ON items(user_id)")
+        conn.execute("ALTER TABLE shop_items ADD COLUMN health_reason TEXT")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_items_user ON shop_items(user_id)")
     # 清理旧模型配置：settings 键 + users.model_token 列
-    conn.execute("DELETE FROM settings WHERE skey IN ('model_base_url','model_api_key','model_name')")
-    ucols = {r[1] for r in conn.execute("PRAGMA table_info(users)")}
+    conn.execute("DELETE FROM shop_settings WHERE skey IN ('model_base_url','model_api_key','model_name')")
+    ucols = {r[1] for r in conn.execute("PRAGMA table_info(user_users)")}
     if "model_token" in ucols:
         try:
-            conn.execute("ALTER TABLE users DROP COLUMN model_token")
+            conn.execute("ALTER TABLE user_users DROP COLUMN model_token")
         except Exception:
             pass
     # 增量补列：新版本字段（幂等，旧库自动升级）
-    ucols2 = {r[1] for r in conn.execute("PRAGMA table_info(users)")}
+    ucols2 = {r[1] for r in conn.execute("PRAGMA table_info(user_users)")}
     if "is_active" not in ucols2:
-        conn.execute("ALTER TABLE users ADD COLUMN is_active INTEGER DEFAULT 1")
+        conn.execute("ALTER TABLE user_users ADD COLUMN is_active INTEGER DEFAULT 1")
     if "deleted_at" not in ucols2:
         # 回收站：非空表示已软删除。数据全部保留，只是无法登录、不进公开广场。
         # 用 VARCHAR 而非 TEXT：MySQL 不允许 TEXT 列直接建索引。
-        conn.execute("ALTER TABLE users ADD COLUMN deleted_at VARCHAR(32)")
+        conn.execute("ALTER TABLE user_users ADD COLUMN deleted_at VARCHAR(32)")
     # API Key（0.6.31）：与登录会话 token 彻底解耦的长期凭据，供 MCP / CLI / skill 使用。
     # 背景：token 在每次 /api/login 时轮换（安全默认），静态 Bearer 客户端因此反复 401。
     # apikey 只在用户主动「重置 API Key」时轮换，登录、改密都不动它。
     if "apikey" not in ucols2:
-        conn.execute("ALTER TABLE users ADD COLUMN apikey VARCHAR(64)")
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_users_deleted ON users(deleted_at)")
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_users_apikey ON users(apikey)")
+        conn.execute("ALTER TABLE user_users ADD COLUMN apikey VARCHAR(64)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_users_deleted ON user_users(deleted_at)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_users_apikey ON user_users(apikey)")
     # 回填：老账号没有 apikey 时补一个（幂等，已有值不动）
-    for _u in conn.execute("SELECT id FROM users WHERE apikey IS NULL OR apikey=''").fetchall():
-        conn.execute("UPDATE users SET apikey=? WHERE id=?",
+    for _u in conn.execute("SELECT id FROM user_users WHERE apikey IS NULL OR apikey=''").fetchall():
+        conn.execute("UPDATE user_users SET apikey=? WHERE id=?",
                      (secrets.token_hex(TOKEN_BYTES), _u[0]))
-    icols = {r[1] for r in conn.execute("PRAGMA table_info(items)")}
+    icols = {r[1] for r in conn.execute("PRAGMA table_info(shop_items)")}
     if "visibility" not in icols:
-        conn.execute("ALTER TABLE items ADD COLUMN visibility VARCHAR(16) DEFAULT 'public'")
+        conn.execute("ALTER TABLE shop_items ADD COLUMN visibility VARCHAR(16) DEFAULT 'public'")
     if "share_note" not in icols:
-        conn.execute("ALTER TABLE items ADD COLUMN share_note TEXT")
+        conn.execute("ALTER TABLE shop_items ADD COLUMN share_note TEXT")
     if "consumed_at" not in icols:
         # 保质期提醒页「吃完了/用完了」的持久化状态：旧库补列，未用完为 NULL
-        conn.execute("ALTER TABLE items ADD COLUMN consumed_at TEXT")
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_items_vis ON items(visibility)")
+        conn.execute("ALTER TABLE shop_items ADD COLUMN consumed_at TEXT")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_items_vis ON shop_items(visibility)")
     # 购买记录拆表（0.6.0）：一次购买一行。旧库里每条 item 视为「买过一次」，
     # 把购买字段原样回填成首条 purchases，之后每次复购只新增 purchase 行。
     conn.execute("""
-        INSERT INTO purchases
+        INSERT INTO shop_purchases
             (user_id, item_id, purchase_date, price, currency, quantity, unit_price,
              original_price, paid_price, gift_card_value, jd_bean_value, channel, place, created_at)
         SELECT user_id, id,
                COALESCE(purchase_date, ''), price, currency, quantity, unit_price,
                original_price, paid_price, gift_card_value, jd_bean_value, channel, place, created_at
-        FROM items
-        WHERE NOT EXISTS (SELECT 1 FROM purchases p WHERE p.item_id = items.id)
+        FROM shop_items
+        WHERE NOT EXISTS (SELECT 1 FROM shop_purchases p WHERE p.item_id = shop_items.id)
     """)
     # 回填可能出现空日期（旧脏数据），统一兜成今天，避免 NOT NULL 约束在 MySQL 上报错
-    conn.execute("UPDATE purchases SET purchase_date=? WHERE purchase_date IS NULL OR purchase_date=''",
+    conn.execute("UPDATE shop_purchases SET purchase_date=? WHERE purchase_date IS NULL OR purchase_date=''",
                  (__import__("datetime").date.today().isoformat(),))
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_purchases_item ON purchases(item_id)")
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_purchases_user_date ON purchases(user_id, purchase_date)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_purchases_item ON shop_purchases(item_id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_purchases_user_date ON shop_purchases(user_id, purchase_date)")
     # 品类扩展表补列：列定义的权威源是 shop.EXT_SCHEMAS（查询投影由它生成），
     # docs/schema.sql 是同一份定义的落盘副本。两处曾经漂移过 —— beauty_items 少了
     # allergens / eating_method / standard_no，而 /api/items 的 LEFT JOIN 投影是按
@@ -285,7 +285,7 @@ def ensure_schema():
     # 这里按代码定义兜底补列：新库由 schema.sql 建好后无副作用，旧库（含两处定义
     # 不同步的库）启动时自动自愈。
     for _t, _cols in shop.EXT_SCHEMAS.items():
-        _add_missing_columns(conn, _t, [(c, "TEXT") for c in _cols])
+        _add_missing_columns(conn, shop.ext_table(_t), [(c, "TEXT") for c in _cols])
     conn.commit()
     created = bootstrap_admin(conn)
     conn.close()
@@ -371,12 +371,12 @@ def verify_password(password_hash: str, password: str) -> bool:
 
 
 def get_setting(conn, key, default=None):
-    r = conn.execute("SELECT value FROM settings WHERE skey=?", (key,)).fetchone()
+    r = conn.execute("SELECT value FROM shop_settings WHERE skey=?", (key,)).fetchone()
     return r[0] if r else default
 
 
 def set_setting(conn, key, value):
-    conn.execute("INSERT INTO settings (skey, value) VALUES (?,?) "
+    conn.execute("INSERT INTO shop_settings (skey, value) VALUES (?,?) "
                  "ON CONFLICT(skey) DO UPDATE SET value=excluded.value", (key, value))
 
 
@@ -408,9 +408,9 @@ def get_user(handler, apikey_only=False):
     """解析请求身份（0.6.32）。
 
     两个凭据各走各的通道，不再互相顶替：
-    - Cookie：只认 users.token（网页会话）
-    - Bearer：默认先认 users.token（兼容既有脚本用登录 token 调 REST），
-      未命中再认 users.apikey；`apikey_only=True` 时**只认 apikey**。
+    - Cookie：只认 user_users.token（网页会话）
+    - Bearer：默认先认 user_users.token（兼容既有脚本用登录 token 调 REST），
+      未命中再认 user_users.apikey；`apikey_only=True` 时**只认 apikey**。
 
     MCP 端点（/api/mcp）强制 apikey_only：它的调用方是 AI 客户端 / 长期脚本，
     一旦填了会随登录轮换的 token，就会出现「时好时坏 401」并让人分不清
@@ -424,32 +424,32 @@ def get_user(handler, apikey_only=False):
     try:
         u = None
         if cookie_token:
-            u = conn.execute("SELECT * FROM users WHERE token=?", (cookie_token,)).fetchone()
+            u = conn.execute("SELECT * FROM user_users WHERE token=?", (cookie_token,)).fetchone()
         if u is None and bearer_token:
             if not apikey_only:
-                u = conn.execute("SELECT * FROM users WHERE token=?", (bearer_token,)).fetchone()
+                u = conn.execute("SELECT * FROM user_users WHERE token=?", (bearer_token,)).fetchone()
             if u is None:
                 # 0.6.35：新表优先——一个用户可持有多把 UUID key，页面可增删
                 try:
                     _ak = conn.execute(
-                        "SELECT user_id FROM mcp_apikeys WHERE api_key=? AND is_active=1",
+                        "SELECT user_id FROM user_mcp_apikeys WHERE api_key=? AND is_active=1",
                         (bearer_token,)).fetchone()
                 except Exception:
                     _ak = None   # 老库还没建 mcp_apikeys，退回旧字段
                 if _ak is not None:
-                    u = conn.execute("SELECT * FROM users WHERE id=?",
+                    u = conn.execute("SELECT * FROM user_users WHERE id=?",
                                      (_ak[0] if not isinstance(_ak, dict) else _ak["user_id"],)).fetchone()
                     if u is not None:
                         try:
-                            conn.execute("UPDATE mcp_apikeys SET last_used=? WHERE api_key=?",
+                            conn.execute("UPDATE user_mcp_apikeys SET last_used=? WHERE api_key=?",
                                          (now_str(), bearer_token))
                             conn.commit()
                         except Exception:
                             pass
             if u is None:
-                # 兼容旧值：users.apikey（自助重置接口仍会轮换它）
+                # 兼容旧值：user_users.apikey（自助重置接口仍会轮换它）
                 u = conn.execute(
-                    "SELECT * FROM users WHERE apikey=? AND apikey IS NOT NULL AND apikey<>''",
+                    "SELECT * FROM user_users WHERE apikey=? AND apikey IS NOT NULL AND apikey<>''",
                     (bearer_token,)).fetchone()
     finally:
         conn.close()
@@ -548,7 +548,7 @@ def build_purchase_sql(user_id, item_id, fields):
     if vals.get("quantity") in (None, ""):
         vals["quantity"] = 1
     cols = ["user_id", "item_id"] + list(PURCHASE_COLS) + ["created_at"]
-    sql = f"INSERT INTO purchases ({', '.join(cols)}) VALUES ({','.join('?' * len(cols))})"
+    sql = f"INSERT INTO shop_purchases ({', '.join(cols)}) VALUES ({','.join('?' * len(cols))})"
     return sql, [vals[c] for c in cols]
 
 
@@ -559,7 +559,7 @@ def fetch_purchases(conn, item_ids):
         return out
     q = ",".join("?" * len(item_ids))
     rows = conn.execute(
-        f"SELECT * FROM purchases WHERE item_id IN ({q}) "
+        f"SELECT * FROM shop_purchases WHERE item_id IN ({q}) "
         "ORDER BY purchase_date DESC, id DESC", list(item_ids)).fetchall()
     for r in rows:
         # 不用 shop.row_to_dict：那是给 items 用的（会补 images/tags/nutrition 等）
@@ -607,7 +607,7 @@ def build_add_sql(user_id, fields):
         elif c == "purchase_date" and not v:
             v = __import__("datetime").date.today().isoformat()
         vals.append(v)
-    sql = f"INSERT INTO items ({', '.join(cols)}) VALUES ({','.join('?' * len(cols))})"
+    sql = f"INSERT INTO shop_items ({', '.join(cols)}) VALUES ({','.join('?' * len(cols))})"
     return sql, vals
 
 
@@ -630,20 +630,20 @@ def ext_insert(conn, item_id, category, fields):
             v = fields.get(c)
             if v is not None:
                 ev[c] = v
-    exists = conn.execute(f"SELECT 1 FROM {ext} WHERE item_id=?", (item_id,)).fetchone()
+    exists = conn.execute(f"SELECT 1 FROM {shop.ext_table(ext)} WHERE item_id=?", (item_id,)).fetchone()
     if exists:
         # 已有行 → 增量更新（只写请求体里出现的字段）
         if ev:
             sets = ", ".join(f"{c} = ?" for c in ev)
-            conn.execute(f"UPDATE {ext} SET {sets} WHERE item_id=?", [*ev.values(), item_id])
+            conn.execute(f"UPDATE {shop.ext_table(ext)} SET {sets} WHERE item_id=?", [*ev.values(), item_id])
         return
     if ev:
         conn.execute(
-            f"INSERT INTO {ext} (item_id, {','.join(ev.keys())}) VALUES (?, {','.join('?' * len(ev))})",
+            f"INSERT INTO {shop.ext_table(ext)} (item_id, {','.join(ev.keys())}) VALUES (?, {','.join('?' * len(ev))})",
             [item_id, *ev.values()],
         )
     else:
-        conn.execute(f"INSERT INTO {ext} (item_id) VALUES (?)", [item_id])
+        conn.execute(f"INSERT INTO {shop.ext_table(ext)} (item_id) VALUES (?)", [item_id])
 
 
 def ext_update(conn, item_id, category, fields):
@@ -657,7 +657,7 @@ def ext_update(conn, item_id, category, fields):
     if not ext:
         return
     has_row = conn.execute(
-        f"SELECT 1 FROM {ext} WHERE item_id=?", (item_id,)).fetchone()
+        f"SELECT 1 FROM {shop.ext_table(ext)} WHERE item_id=?", (item_id,)).fetchone()
     ev = {}
     for c in shop.EXT_SCHEMAS[ext]:
         if c not in fields:
@@ -673,15 +673,15 @@ def ext_update(conn, item_id, category, fields):
         # 否则「其他 → 食物」这类纠正后，该记录在 food_items 里永远没有对应行，
         # 规格/标准号/委托方等字段无处可写（曾经踩过）。
         if not has_row:
-            conn.execute(f"INSERT INTO {ext} (item_id) VALUES (?)", [item_id])
+            conn.execute(f"INSERT INTO {shop.ext_table(ext)} (item_id) VALUES (?)", [item_id])
         return
     if has_row:
         sets = ", ".join(f"{c} = ?" for c in ev)
-        conn.execute(f"UPDATE {ext} SET {sets} WHERE item_id=?",
+        conn.execute(f"UPDATE {shop.ext_table(ext)} SET {sets} WHERE item_id=?",
                      [*ev.values(), item_id])
     else:
         conn.execute(
-            f"INSERT INTO {ext} (item_id, {','.join(ev.keys())}) VALUES (?, {','.join('?' * len(ev))})",
+            f"INSERT INTO {shop.ext_table(ext)} (item_id, {','.join(ev.keys())}) VALUES (?, {','.join('?' * len(ev))})",
             [item_id, *ev.values()],
         )
 
@@ -1133,14 +1133,14 @@ def health_grade_sql(letter):
     if not letter:
         return None
     if str(letter).strip().lower() == "none":
-        return "items.health_score IS NULL"
+        return "shop_items.health_score IS NULL"
     band = health_score.band_of(letter)
     if not band:
         return None
     lo, hi, _name = band
     if hi is None:
-        return f"items.health_score >= {int(lo)}"
-    return f"items.health_score >= {int(lo)} AND items.health_score < {int(hi)}"
+        return f"shop_items.health_score >= {int(lo)}"
+    return f"shop_items.health_score >= {int(lo)} AND shop_items.health_score < {int(hi)}"
 
 
 def public_view(it):
@@ -1420,7 +1420,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             joins, ext_cols = shop.ext_join_sql()
             rows = conn.execute(
-                f"SELECT items.*, {ext_cols} FROM items {joins} WHERE items.user_id=? "
+                f"SELECT shop_items.*, {ext_cols} FROM shop_items {joins} WHERE shop_items.user_id=? "
                 "ORDER BY purchase_date DESC, id DESC", (user["id"],)
             ).fetchall()
             items = [_prepare_item(r) for r in rows]
@@ -1472,12 +1472,12 @@ class Handler(BaseHTTPRequestHandler):
         flat = (qs.get("flat", ["0"])[0] or "0") in ("1", "true", "yes")
         grade = (qs.get("grade", [""])[0] or "").strip()
 
-        where = ["COALESCE(items.visibility,'public')='public'",
-                 "COALESCE(users.is_active,1)=1",
-                 "users.deleted_at IS NULL"]
+        where = ["COALESCE(shop_items.visibility,'public')='public'",
+                 "COALESCE(user_users.is_active,1)=1",
+                 "user_users.deleted_at IS NULL"]
         args = []
         if keyword:
-            where.append("LOWER(items.name) LIKE ?")
+            where.append("LOWER(shop_items.name) LIKE ?")
             args.append(f"%{keyword.lower()}%")
         if grade:
             cond = health_grade_sql(grade)
@@ -1491,12 +1491,12 @@ class Handler(BaseHTTPRequestHandler):
             joins, ext_cols = shop.ext_join_sql()
             if flat:
                 total = conn.execute(
-                    f"SELECT COUNT(*) FROM items {joins} LEFT JOIN users ON users.id=items.user_id "
+                    f"SELECT COUNT(*) FROM shop_items {joins} LEFT JOIN user_users ON user_users.id=shop_items.user_id "
                     f"WHERE {where_sql}", args).fetchone()[0]
                 rows = conn.execute(
-                    f"SELECT items.*, {ext_cols}, users.display_name AS owner_name "
-                    f"FROM items {joins} LEFT JOIN users ON users.id=items.user_id "
-                    f"WHERE {where_sql} ORDER BY items.purchase_date DESC, items.id DESC "
+                    f"SELECT shop_items.*, {ext_cols}, user_users.display_name AS owner_name "
+                    f"FROM shop_items {joins} LEFT JOIN user_users ON user_users.id=shop_items.user_id "
+                    f"WHERE {where_sql} ORDER BY shop_items.purchase_date DESC, shop_items.id DESC "
                     f"LIMIT ? OFFSET ?", [*args, size, (page - 1) * size]).fetchall()
                 items = [public_view(_prepare_item(r)) for r in rows]
                 pages = (total + size - 1) // size
@@ -1509,15 +1509,15 @@ class Handler(BaseHTTPRequestHandler):
 
             # 1) 分组统计（分组键 = 小写去空格后的商品名）
             total = conn.execute(
-                f"SELECT COUNT(DISTINCT LOWER(TRIM(items.name))) FROM items {joins} "
-                f"LEFT JOIN users ON users.id=items.user_id WHERE {where_sql}",
+                f"SELECT COUNT(DISTINCT LOWER(TRIM(shop_items.name))) FROM shop_items {joins} "
+                f"LEFT JOIN user_users ON user_users.id=shop_items.user_id WHERE {where_sql}",
                 args).fetchone()[0]
             groups = conn.execute(
-                f"SELECT MIN(TRIM(items.name)) AS gname, COUNT(*) AS cnt, "
-                f"COUNT(DISTINCT items.user_id) AS owners, "
-                f"MAX(items.purchase_date) AS last_date, MIN(items.id) AS first_id "
-                f"FROM items {joins} LEFT JOIN users ON users.id=items.user_id "
-                f"WHERE {where_sql} GROUP BY LOWER(TRIM(items.name)) "
+                f"SELECT MIN(TRIM(shop_items.name)) AS gname, COUNT(*) AS cnt, "
+                f"COUNT(DISTINCT shop_items.user_id) AS owners, "
+                f"MAX(shop_items.purchase_date) AS last_date, MIN(shop_items.id) AS first_id "
+                f"FROM shop_items {joins} LEFT JOIN user_users ON user_users.id=shop_items.user_id "
+                f"WHERE {where_sql} GROUP BY LOWER(TRIM(shop_items.name)) "
                 f"ORDER BY last_date DESC, first_id DESC LIMIT ? OFFSET ?",
                 [*args, size, (page - 1) * size]).fetchall()
             pages = (total + size - 1) // size
@@ -1534,10 +1534,10 @@ class Handler(BaseHTTPRequestHandler):
             keys = [n.strip().lower() for n in names]
             ph = ",".join("?" * len(keys))
             rows = conn.execute(
-                f"SELECT items.*, {ext_cols}, users.display_name AS owner_name "
-                f"FROM items {joins} LEFT JOIN users ON users.id=items.user_id "
-                f"WHERE {where_sql} AND LOWER(TRIM(items.name)) IN ({ph}) "
-                f"ORDER BY items.purchase_date DESC, items.id DESC",
+                f"SELECT shop_items.*, {ext_cols}, user_users.display_name AS owner_name "
+                f"FROM shop_items {joins} LEFT JOIN user_users ON user_users.id=shop_items.user_id "
+                f"WHERE {where_sql} AND LOWER(TRIM(shop_items.name)) IN ({ph}) "
+                f"ORDER BY shop_items.purchase_date DESC, shop_items.id DESC",
                 [*args, *keys]).fetchall()
         finally:
             conn.close()
@@ -1582,10 +1582,10 @@ class Handler(BaseHTTPRequestHandler):
         conn = connect()
         try:
             rows = conn.execute(
-                "SELECT items.images AS images FROM items "
-                "LEFT JOIN users ON users.id=items.user_id "
-                "WHERE items.images LIKE ? AND COALESCE(items.visibility,'public')='public' "
-                "AND COALESCE(users.is_active,1)=1 AND users.deleted_at IS NULL",
+                "SELECT shop_items.images AS images FROM shop_items "
+                "LEFT JOIN user_users ON user_users.id=shop_items.user_id "
+                "WHERE shop_items.images LIKE ? AND COALESCE(shop_items.visibility,'public')='public' "
+                "AND COALESCE(user_users.is_active,1)=1 AND user_users.deleted_at IS NULL",
                 (f"%{rel}%",)).fetchall()
         finally:
             conn.close()
@@ -1627,9 +1627,9 @@ class Handler(BaseHTTPRequestHandler):
             cond = "deleted_at IS NOT NULL" if only_bin else "deleted_at IS NULL"
             rows = conn.execute(
                 "SELECT id, username, display_name, is_admin, is_active, deleted_at, "
-                f"created_at, token, apikey FROM users WHERE {cond} ORDER BY id").fetchall()
+                f"created_at, token, apikey FROM user_users WHERE {cond} ORDER BY id").fetchall()
             n_items = {r[0]: r[1] for r in conn.execute(
-                "SELECT user_id, COUNT(*) FROM items GROUP BY user_id").fetchall()}
+                "SELECT user_id, COUNT(*) FROM shop_items GROUP BY user_id").fetchall()}
         finally:
             conn.close()
         users = []
@@ -1737,12 +1737,12 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if get_setting(conn, "allow_register", "0") != "1":
                 return self._send(403, {"ok": False, "error": "注册未开放，请联系管理员"})
-            if conn.execute("SELECT 1 FROM users WHERE username=?", (username,)).fetchone():
+            if conn.execute("SELECT 1 FROM user_users WHERE username=?", (username,)).fetchone():
                 return self._send(409, {"ok": False, "error": "用户名已存在"})
             token = secrets.token_hex(TOKEN_BYTES)
             apikey = secrets.token_hex(TOKEN_BYTES)
             cur = conn.execute(
-                "INSERT INTO users (username, password_hash, display_name, token, apikey, is_admin, created_at) "
+                "INSERT INTO user_users (username, password_hash, display_name, token, apikey, is_admin, created_at) "
                 "VALUES (?,?,?,?,?,0,?)",
                 (username, hash_password(password), username, token, apikey, now_str()),
             )
@@ -1758,7 +1758,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(400, {"ok": False, "error": "缺少 username/password"})
         conn = connect()
         try:
-            u = conn.execute("SELECT * FROM users WHERE username=?", (str(body["username"]).strip(),)).fetchone()
+            u = conn.execute("SELECT * FROM user_users WHERE username=?", (str(body["username"]).strip(),)).fetchone()
         finally:
             conn.close()
         if not u or not verify_password(u["password_hash"], str(body["password"])):
@@ -1772,7 +1772,7 @@ class Handler(BaseHTTPRequestHandler):
         new_token = secrets.token_hex(TOKEN_BYTES)
         conn = connect()
         try:
-            conn.execute("UPDATE users SET token=? WHERE id=?", (new_token, u["id"]))
+            conn.execute("UPDATE user_users SET token=? WHERE id=?", (new_token, u["id"]))
             conn.commit()
         finally:
             conn.close()
@@ -1815,7 +1815,7 @@ class Handler(BaseHTTPRequestHandler):
         username = str(body["username"]).strip()
         conn = connect()
         try:
-            u = conn.execute("SELECT * FROM users WHERE username=?", (username,)).fetchone()
+            u = conn.execute("SELECT * FROM user_users WHERE username=?", (username,)).fetchone()
         finally:
             conn.close()
         if not u or not verify_password(u["password_hash"], str(body["password"])):
@@ -1849,7 +1849,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(400, {"ok": False, "error": "缺少 username/old_password/new_password"})
         conn = connect()
         try:
-            u = conn.execute("SELECT * FROM users WHERE username=?", (username,)).fetchone()
+            u = conn.execute("SELECT * FROM user_users WHERE username=?", (username,)).fetchone()
         finally:
             conn.close()
         if not u or not verify_password(u["password_hash"], old_pw):
@@ -1866,7 +1866,7 @@ class Handler(BaseHTTPRequestHandler):
         new_token = secrets.token_hex(TOKEN_BYTES)
         conn = connect()
         try:
-            conn.execute("UPDATE users SET password_hash=?, token=? WHERE id=?",
+            conn.execute("UPDATE user_users SET password_hash=?, token=? WHERE id=?",
                          (hash_password(new_pw), new_token, u["id"]))
             conn.commit()
         finally:
@@ -1898,24 +1898,24 @@ class Handler(BaseHTTPRequestHandler):
             u = None
             try:
                 ak = conn.execute(
-                    "SELECT user_id FROM mcp_apikeys WHERE api_key=? AND is_active=1",
+                    "SELECT user_id FROM user_mcp_apikeys WHERE api_key=? AND is_active=1",
                     (key,)).fetchone()
             except Exception:
-                ak = None   # 老库还没建 mcp_apikeys，退回 users.apikey
+                ak = None   # 老库还没建 mcp_apikeys，退回 user_users.apikey
             if ak is not None:
-                u = conn.execute("SELECT * FROM users WHERE id=?",
+                u = conn.execute("SELECT * FROM user_users WHERE id=?",
                                  (ak["user_id"],)).fetchone()
                 if u is not None:
                     try:
-                        conn.execute("UPDATE mcp_apikeys SET last_used=? WHERE api_key=?",
+                        conn.execute("UPDATE user_mcp_apikeys SET last_used=? WHERE api_key=?",
                                      (now_str(), key))
                         conn.commit()
                     except Exception:
                         pass
             if u is None:
-                # 兼容尚未迁移的旧值 users.apikey（自助重置接口仍会轮换它）
+                # 兼容尚未迁移的旧值 user_users.apikey（自助重置接口仍会轮换它）
                 u = conn.execute(
-                    "SELECT * FROM users WHERE apikey=? AND apikey IS NOT NULL AND apikey<>''",
+                    "SELECT * FROM user_users WHERE apikey=? AND apikey IS NOT NULL AND apikey<>''",
                     (key,)).fetchone()
         finally:
             conn.close()
@@ -1951,14 +1951,14 @@ class Handler(BaseHTTPRequestHandler):
         name = str(body.get("name") or "").strip()[:64] or ("imported-" + key[:8])
         conn = connect()
         try:
-            u = conn.execute("SELECT id, username FROM users WHERE username=?",
+            u = conn.execute("SELECT id, username FROM user_users WHERE username=?",
                              (username,)).fetchone()
             if u is None:
                 return self._send(404, {"ok": False,
                                         "error": f"主站无此用户：{username}"})
             uid = u["id"]
             try:
-                row = conn.execute("SELECT id, user_id FROM mcp_apikeys WHERE api_key=?",
+                row = conn.execute("SELECT id, user_id FROM user_mcp_apikeys WHERE api_key=?",
                                    (key,)).fetchone()
             except Exception:
                 return self._send(500, {"ok": False, "error": "mcp_apikeys 表不存在"})
@@ -1967,12 +1967,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, {"ok": True, "id": row["id"], "existed": True,
                                         "user_id": row["user_id"], "same_user": same})
             conn.execute(
-                "INSERT INTO mcp_apikeys(user_id, name, api_key, is_active, created_at) "
+                "INSERT INTO user_mcp_apikeys(user_id, name, api_key, is_active, created_at) "
                 "VALUES (?,?,?,1,?)", (uid, name, key, now_str()))
             conn.commit()
             new_id = None
             try:
-                got = conn.execute("SELECT id FROM mcp_apikeys WHERE api_key=?",
+                got = conn.execute("SELECT id FROM user_mcp_apikeys WHERE api_key=?",
                                    (key,)).fetchone()
                 new_id = got["id"] if got is not None else None
             except Exception:
@@ -1984,8 +1984,8 @@ class Handler(BaseHTTPRequestHandler):
     def _handle_internal_list_users(self):
         """给迁移脚本用的**只读**用户清单（回环 + 共享密钥）。
 
-        用途：UtilityLog 的历史数据里 ``user_id`` 指向旧库 users.id，
-        迁移时要按 username 对齐到本库 users.id。运行账号 ul_app 没有
+        用途：UtilityLog 的历史数据里 ``user_id`` 指向旧库 user_users.id，
+        迁移时要按 username 对齐到本库 user_users.id。运行账号 ul_app 没有
         shoppinglog 库权限，所以由本进程代读，脚本拿结果做重映射。
 
         只返回 id / username / display_name / is_active，绝不返回
@@ -1996,7 +1996,7 @@ class Handler(BaseHTTPRequestHandler):
         conn = connect()
         try:
             rows = conn.execute(
-                "SELECT id, username, display_name, is_active FROM users "
+                "SELECT id, username, display_name, is_active FROM user_users "
                 "ORDER BY id"
             ).fetchall()
         finally:
@@ -2035,7 +2035,7 @@ class Handler(BaseHTTPRequestHandler):
                     reuse_id = int(reuse_id)
                 except (TypeError, ValueError):
                     return self._send(400, {"ok": False, "error": "item_id 无效"})
-                row = conn.execute("SELECT * FROM items WHERE id=? AND user_id=?",
+                row = conn.execute("SELECT * FROM shop_items WHERE id=? AND user_id=?",
                                    (reuse_id, user["id"])).fetchone()
                 if not row:
                     return self._send(403, {"ok": False, "error": "商品不存在或无权限"})
@@ -2054,11 +2054,11 @@ class Handler(BaseHTTPRequestHandler):
                         upd.append("images = ?")
                         vals.append(img_json)
                 if upd:
-                    conn.execute(f"UPDATE items SET {', '.join(upd)} WHERE id=? AND user_id=?",
+                    conn.execute(f"UPDATE shop_items SET {', '.join(upd)} WHERE id=? AND user_id=?",
                                  [*vals, reuse_id, user["id"]])
                 # 购买字段缺省沿用上一次购买（复购时价格/渠道通常不变，省得重复填）
                 last = conn.execute(
-                    "SELECT * FROM purchases WHERE item_id=? ORDER BY purchase_date DESC, id DESC LIMIT 1",
+                    "SELECT * FROM shop_purchases WHERE item_id=? ORDER BY purchase_date DESC, id DESC LIMIT 1",
                     (reuse_id,)).fetchone()
                 pf = {}
                 if last:
@@ -2096,7 +2096,7 @@ class Handler(BaseHTTPRequestHandler):
             # 同款多口味：新记录若属某分组，按组内完整资料口径对齐（缺表成员继承代表分）
             health_group.align_one(conn, item_id)
             hs_row = conn.execute(
-                "SELECT health_score, health_level FROM items WHERE id=?",
+                "SELECT health_score, health_level FROM shop_items WHERE id=?",
                 (item_id,)).fetchone()
         finally:
             conn.close()
@@ -2127,14 +2127,14 @@ class Handler(BaseHTTPRequestHandler):
         consumed = True if consumed is None else bool(consumed)
         conn = connect()
         try:
-            row = conn.execute("SELECT id FROM items WHERE id=? AND user_id=?",
+            row = conn.execute("SELECT id FROM shop_items WHERE id=? AND user_id=?",
                                (item_id, user["id"])).fetchone()
             if not row:
                 return self._send(403, {"ok": False, "error": "记录不存在或无权限"})
             ts = None
             if consumed:
                 ts = __import__("datetime").datetime.now().isoformat(timespec="seconds")
-            conn.execute("UPDATE items SET consumed_at=? WHERE id=? AND user_id=?",
+            conn.execute("UPDATE shop_items SET consumed_at=? WHERE id=? AND user_id=?",
                          (ts, item_id, user["id"]))
             conn.commit()
         finally:
@@ -2155,7 +2155,7 @@ class Handler(BaseHTTPRequestHandler):
         item_id = int(body["id"])
         conn = connect()
         try:
-            row = conn.execute("SELECT * FROM items WHERE id=? AND user_id=?", (item_id, user["id"])).fetchone()
+            row = conn.execute("SELECT * FROM shop_items WHERE id=? AND user_id=?", (item_id, user["id"])).fetchone()
             if not row:
                 return self._send(403, {"ok": False, "error": "记录不存在或无权限"})
             # 改了营养或配料 → 服务端重算健康评分，保持「后端唯一权威」。
@@ -2166,7 +2166,8 @@ class Handler(BaseHTTPRequestHandler):
                 merged = {k: row[k] for k in row.keys()}
                 ext = shop.CAT_TO_EXT.get(body.get("category") or row.get("category") or "其他")
                 if ext:
-                    ex = conn.execute(f"SELECT * FROM {ext} WHERE item_id=?", (item_id,)).fetchone()
+                    ex = conn.execute(f"SELECT * FROM {shop.ext_table(ext)} WHERE item_id=?",
+                                  (item_id,)).fetchone()
                     if ex:
                         merged.update({k: ex[k] for k in ex.keys()})
                 merged.update({k: v for k, v in body.items() if v is not None})
@@ -2187,7 +2188,7 @@ class Handler(BaseHTTPRequestHandler):
                     upd.append(f"{f} = ?")
                     vals.append(v)
             if upd:
-                conn.execute(f"UPDATE items SET {', '.join(upd)} WHERE id=? AND user_id=?",
+                conn.execute(f"UPDATE shop_items SET {', '.join(upd)} WHERE id=? AND user_id=?",
                              [*vals, item_id, user["id"]])
             # 图片：body 传的是**最终保留的路径数组**，被移除的磁盘文件同步清理
             removed_files = []
@@ -2197,7 +2198,7 @@ class Handler(BaseHTTPRequestHandler):
                     old_list = _load_images(row["images"])
                     new_list = _load_images(new_json)
                     removed_files = [p for p in old_list if p not in new_list]
-                    conn.execute("UPDATE items SET images=? WHERE id=? AND user_id=?",
+                    conn.execute("UPDATE shop_items SET images=? WHERE id=? AND user_id=?",
                                  (new_json, item_id, user["id"]))
             # 购买记录：编辑时同步「最近一次购买」（或 body.purchase_id 指定的那次）。
             # 商品档案（名称/品牌/成分/评价）改的是 items，购买事实改的是 purchases。
@@ -2208,18 +2209,18 @@ class Handler(BaseHTTPRequestHandler):
                 prow = None
                 if pid:
                     prow = conn.execute(
-                        "SELECT id FROM purchases WHERE id=? AND item_id=? AND user_id=?",
+                        "SELECT id FROM shop_purchases WHERE id=? AND item_id=? AND user_id=?",
                         (int(pid), item_id, user["id"])).fetchone()
                 if prow is None:
                     prow = conn.execute(
-                        "SELECT id FROM purchases WHERE item_id=? AND user_id=? "
+                        "SELECT id FROM shop_purchases WHERE item_id=? AND user_id=? "
                         "ORDER BY purchase_date DESC, id DESC LIMIT 1",
                         (item_id, user["id"])).fetchone()
                 if "purchase_date" in p_fields:
                     p_fields["purchase_date"] = _norm_date(p_fields["purchase_date"])
                 if prow:
                     sets = ", ".join(f"{c} = ?" for c in p_fields)
-                    conn.execute(f"UPDATE purchases SET {sets} WHERE id=?",
+                    conn.execute(f"UPDATE shop_purchases SET {sets} WHERE id=?",
                                  [*p_fields.values(), prow["id"]])
                 else:
                     psql, pvals = build_purchase_sql(user["id"], item_id, p_fields)
@@ -2251,7 +2252,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             _c = connect()
             hs_row = _c.execute(
-                "SELECT health_score, health_level FROM items WHERE id=?",
+                "SELECT health_score, health_level FROM shop_items WHERE id=?",
                 (item_id,)).fetchone()
             _c.close()
         except Exception:
@@ -2275,15 +2276,15 @@ class Handler(BaseHTTPRequestHandler):
         item_id = int(body["id"])
         conn = connect()
         try:
-            row = conn.execute("SELECT id, images FROM items WHERE id=? AND user_id=?",
+            row = conn.execute("SELECT id, images FROM shop_items WHERE id=? AND user_id=?",
                                (item_id, user["id"])).fetchone()
             if not row:
                 return self._send(403, {"ok": False, "error": "记录不存在或无权限"})
             doomed = _load_images(row["images"])
-            conn.execute("DELETE FROM purchases WHERE item_id=? AND user_id=?", (item_id, user["id"]))
+            conn.execute("DELETE FROM shop_purchases WHERE item_id=? AND user_id=?", (item_id, user["id"]))
             for t in shop.EXT_SCHEMAS:
-                conn.execute(f"DELETE FROM {t} WHERE item_id=?", (item_id,))
-            conn.execute("DELETE FROM items WHERE id=?", (item_id,))
+                conn.execute(f"DELETE FROM {shop.ext_table(t)} WHERE item_id=?", (item_id,))
+            conn.execute("DELETE FROM shop_items WHERE id=?", (item_id,))
             conn.commit()
         finally:
             conn.close()
@@ -2308,16 +2309,16 @@ class Handler(BaseHTTPRequestHandler):
         conn = connect()
         try:
             row = conn.execute(
-                "SELECT p.id, p.item_id FROM purchases p "
-                "JOIN items i ON i.id = p.item_id "
+                "SELECT p.id, p.item_id FROM shop_purchases p "
+                "JOIN shop_items i ON i.id = p.item_id "
                 "WHERE p.id=? AND p.user_id=? AND i.user_id=?",
                 (pid, user["id"], user["id"])).fetchone()
             if not row:
                 return self._send(403, {"ok": False, "error": "购买记录不存在或无权限"})
             item_id = row["item_id"]
-            conn.execute("DELETE FROM purchases WHERE id=?", (pid,))
+            conn.execute("DELETE FROM shop_purchases WHERE id=?", (pid,))
             last = conn.execute(
-                "SELECT * FROM purchases WHERE item_id=? ORDER BY purchase_date DESC, id DESC LIMIT 1",
+                "SELECT * FROM shop_purchases WHERE item_id=? ORDER BY purchase_date DESC, id DESC LIMIT 1",
                 (item_id,)).fetchone()
             if last:
                 sets = ["purchase_date = ?", "price = ?", "currency = ?", "quantity = ?",
@@ -2326,7 +2327,7 @@ class Handler(BaseHTTPRequestHandler):
                 vals = [last["purchase_date"], last["price"], last["currency"], last["quantity"],
                         last["unit_price"], last["original_price"], last["paid_price"],
                         last["gift_card_value"], last["jd_bean_value"], last["channel"], last["place"]]
-                conn.execute(f"UPDATE items SET {', '.join(sets)} WHERE id=?", [*vals, item_id])
+                conn.execute(f"UPDATE shop_items SET {', '.join(sets)} WHERE id=?", [*vals, item_id])
             conn.commit()
         finally:
             conn.close()
@@ -2558,13 +2559,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(400, {"ok": False, "error": "item_id 不合法"})
             conn = connect()
             try:
-                row = conn.execute("SELECT images FROM items WHERE id=? AND user_id=?",
+                row = conn.execute("SELECT images FROM shop_items WHERE id=? AND user_id=?",
                                    (item_id, user["id"])).fetchone()
                 if not row:
                     return self._send(403, {"ok": False, "error": "记录不存在或无权限"})
                 cur_imgs = _load_images(row["images"])
                 remaining = [p for p in cur_imgs if p != path]
-                conn.execute("UPDATE items SET images=? WHERE id=? AND user_id=?",
+                conn.execute("UPDATE shop_items SET images=? WHERE id=? AND user_id=?",
                              (json.dumps(remaining, ensure_ascii=False), item_id, user["id"]))
                 conn.commit()
             finally:
@@ -2739,7 +2740,7 @@ class Handler(BaseHTTPRequestHandler):
         new_token = secrets.token_hex(TOKEN_BYTES)
         conn = connect()
         try:
-            conn.execute("UPDATE users SET password_hash=?, token=? WHERE id=?",
+            conn.execute("UPDATE user_users SET password_hash=?, token=? WHERE id=?",
                          (hash_password(new_pw), new_token, user["id"]))
             conn.commit()
         finally:
@@ -2756,7 +2757,7 @@ class Handler(BaseHTTPRequestHandler):
         conn = connect()
         try:
             # 主动重置视为吊销：会话 token 与 apikey 一起换新
-            conn.execute("UPDATE users SET token=?, apikey=? WHERE id=?",
+            conn.execute("UPDATE user_users SET token=?, apikey=? WHERE id=?",
                          (new_token, new_apikey, user["id"]))
             conn.commit()
         finally:
@@ -2802,7 +2803,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(400, {"ok": False, "error": "缺少 id"})
         conn = connect()
         try:
-            t = conn.execute("SELECT * FROM users WHERE id=?", (target_id,)).fetchone()
+            t = conn.execute("SELECT * FROM user_users WHERE id=?", (target_id,)).fetchone()
             if not t:
                 return self._send(404, {"ok": False, "error": "用户不存在"})
             t = dict(t)
@@ -2813,7 +2814,7 @@ class Handler(BaseHTTPRequestHandler):
                 if is_self and not body.get("active"):
                     return self._send(400, {"ok": False, "error": "不能停用自己的账号"})
                 active = 1 if body.get("active") else 0
-                conn.execute("UPDATE users SET is_active=? WHERE id=?", (active, target_id))
+                conn.execute("UPDATE user_users SET is_active=? WHERE id=?", (active, target_id))
                 conn.commit()
                 return self._send(200, {"ok": True, "id": target_id, "is_active": active})
 
@@ -2823,12 +2824,12 @@ class Handler(BaseHTTPRequestHandler):
                 if not body.get("admin"):
                     # 至少保留一个管理员
                     n = conn.execute(
-                        "SELECT COUNT(*) FROM users WHERE is_admin=1 AND COALESCE(is_active,1)=1"
+                        "SELECT COUNT(*) FROM user_users WHERE is_admin=1 AND COALESCE(is_active,1)=1"
                     ).fetchone()[0]
                     if t["is_admin"] and n <= 1:
                         return self._send(400, {"ok": False, "error": "至少保留一名管理员"})
                 adm = 1 if body.get("admin") else 0
-                conn.execute("UPDATE users SET is_admin=? WHERE id=?", (adm, target_id))
+                conn.execute("UPDATE user_users SET is_admin=? WHERE id=?", (adm, target_id))
                 conn.commit()
                 return self._send(200, {"ok": True, "id": target_id, "is_admin": adm})
 
@@ -2840,7 +2841,7 @@ class Handler(BaseHTTPRequestHandler):
                 if new_pw.lower() == t["username"].lower():
                     return self._send(400, {"ok": False, "error": "密码不能与用户名相同"})
                 # 重置密码同时换 token，强制该用户重新登录
-                conn.execute("UPDATE users SET password_hash=?, token=? WHERE id=?",
+                conn.execute("UPDATE user_users SET password_hash=?, token=? WHERE id=?",
                              (hash_password(new_pw), secrets.token_hex(TOKEN_BYTES), target_id))
                 conn.commit()
                 return self._send(200, {"ok": True, "id": target_id})
@@ -2853,12 +2854,12 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(400, {"ok": False, "error": "该用户已在回收站"})
                 if t["is_admin"]:
                     n = conn.execute(
-                        "SELECT COUNT(*) FROM users WHERE is_admin=1 AND deleted_at IS NULL"
+                        "SELECT COUNT(*) FROM user_users WHERE is_admin=1 AND deleted_at IS NULL"
                     ).fetchone()[0]
                     if n <= 1:
                         return self._send(400, {"ok": False, "error": "至少保留一名管理员"})
                 conn.execute(
-                    "UPDATE users SET deleted_at=?, is_active=0, "
+                    "UPDATE user_users SET deleted_at=?, is_active=0, "
                     "token=? WHERE id=?", (now_str(), secrets.token_hex(TOKEN_BYTES), target_id))
                 conn.commit()
                 return self._send(200, {"ok": True, "id": target_id, "deleted": True})
@@ -2868,7 +2869,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not t.get("deleted_at"):
                     return self._send(400, {"ok": False, "error": "该用户不在回收站"})
                 conn.execute(
-                    "UPDATE users SET deleted_at=NULL, is_active=1, token=? WHERE id=?",
+                    "UPDATE user_users SET deleted_at=NULL, is_active=1, token=? WHERE id=?",
                     (secrets.token_hex(TOKEN_BYTES), target_id))
                 conn.commit()
                 return self._send(200, {"ok": True, "id": target_id, "restored": True})
@@ -2882,11 +2883,11 @@ class Handler(BaseHTTPRequestHandler):
                                             "error": "请先移入回收站，再从回收站永久删除"})
                 if t["is_admin"]:
                     n = conn.execute(
-                        "SELECT COUNT(*) FROM users WHERE is_admin=1 AND deleted_at IS NULL"
+                        "SELECT COUNT(*) FROM user_users WHERE is_admin=1 AND deleted_at IS NULL"
                     ).fetchone()[0]
                     if n <= 0:
                         return self._send(400, {"ok": False, "error": "至少保留一名管理员"})
-                rows = conn.execute("SELECT id, images FROM items WHERE user_id=?",
+                rows = conn.execute("SELECT id, images FROM shop_items WHERE user_id=?",
                                     (target_id,)).fetchall()
                 doomed = []
                 for r in rows:
@@ -2895,10 +2896,10 @@ class Handler(BaseHTTPRequestHandler):
                     except (json.JSONDecodeError, TypeError):
                         pass
                 for et in shop.EXT_SCHEMAS:
-                    conn.execute(f"DELETE FROM {et} WHERE item_id IN "
-                                 f"(SELECT id FROM items WHERE user_id=?)", (target_id,))
-                conn.execute("DELETE FROM items WHERE user_id=?", (target_id,))
-                conn.execute("DELETE FROM users WHERE id=?", (target_id,))
+                    conn.execute(f"DELETE FROM {shop.ext_table(et)} WHERE item_id IN "
+                                 f"(SELECT id FROM shop_items WHERE user_id=?)", (target_id,))
+                conn.execute("DELETE FROM shop_items WHERE user_id=?", (target_id,))
+                conn.execute("DELETE FROM user_users WHERE id=?", (target_id,))
                 conn.commit()
                 removed = delete_image_files(doomed)
                 return self._send(200, {"ok": True, "id": target_id,
@@ -2925,7 +2926,7 @@ def now_str():
 
 
 # ---- MCP API Key（mcp_apikeys，UUID4；0.6.35）----
-# 与 users.apikey 解耦：一个用户可持有多把 key，网页可增删；落库持久，重启不丢。
+# 与 user_users.apikey 解耦：一个用户可持有多把 key，网页可增删；落库持久，重启不丢。
 # 与 UtilityLog 采用**同一套表结构、同一套接口语义**。
 
 def _fmt_dt(v):
@@ -2945,7 +2946,7 @@ def list_mcp_keys(user_id):
     conn = connect()
     try:
         rows = conn.execute(
-            "SELECT id, name, api_key, is_active, created_at, last_used FROM mcp_apikeys "
+            "SELECT id, name, api_key, is_active, created_at, last_used FROM user_mcp_apikeys "
             "WHERE user_id=? ORDER BY id DESC", (user_id,)).fetchall()
         out = []
         for r in rows:
@@ -2972,7 +2973,7 @@ def create_mcp_key(user_id, name=None):
     conn = connect()
     try:
         conn.execute(
-            "INSERT INTO mcp_apikeys(user_id, name, api_key, is_active, created_at) "
+            "INSERT INTO user_mcp_apikeys(user_id, name, api_key, is_active, created_at) "
             "VALUES (?,?,?,1,?)", (user_id, name, key, now_str()))
         conn.commit()
     finally:
@@ -2987,11 +2988,11 @@ def delete_mcp_key(user_id, key_id):
         return False, "缺少有效 id"
     conn = connect()
     try:
-        row = conn.execute("SELECT id FROM mcp_apikeys WHERE id=? AND user_id=?",
+        row = conn.execute("SELECT id FROM user_mcp_apikeys WHERE id=? AND user_id=?",
                            (key_id, user_id)).fetchone()
         if row is None:
             return False, "Key 不存在或无权操作"
-        conn.execute("DELETE FROM mcp_apikeys WHERE id=? AND user_id=?", (key_id, user_id))
+        conn.execute("DELETE FROM user_mcp_apikeys WHERE id=? AND user_id=?", (key_id, user_id))
         conn.commit()
     finally:
         conn.close()

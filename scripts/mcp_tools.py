@@ -514,7 +514,7 @@ TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "id": {"type": "integer", "description": "购买记录 id（purchases.id）"},
+                "id": {"type": "integer", "description": "购买记录 id（shop_purchases.id）"},
             },
             "required": ["id"],
             "additionalProperties": False,

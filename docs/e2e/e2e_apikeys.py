@@ -108,7 +108,7 @@ def reset_test_password():
     salt = secrets.token_hex(16)
     h = hashlib.pbkdf2_hmac("sha256", TEST_PASSWORD.encode(), bytes.fromhex(salt), 120_000)
     val = f"pbkdf2_sha256${salt}${h.hex()}"
-    sql_exec(SHOP_DB, "UPDATE users SET password_hash=? WHERE username='xmcioy'", (val,))
+    sql_exec(SHOP_DB, "UPDATE user_users SET password_hash=? WHERE username='xmcioy'", (val,))
     return len(val.split("$"))
 
 
@@ -144,15 +144,15 @@ def reset_import_state():
     产生的两条记录（按备注名精确匹配，不碰生产语义上的真实 Key）。
     不这么做的话，第二次跑时 C1/C2 会命中「无需导入」，验证力度归零。
     """
-    for q in ("DELETE FROM imported_apikeys",
-              "DELETE FROM mcp_apikeys"):
+    for q in ("DELETE FROM user_imported_apikeys",
+              "DELETE FROM user_mcp_apikeys"):
         try:
             sql_exec(UTIL_DB, q)
         except Exception:
             pass
     try:
         sql_exec(SHOP_DB,
-                 "DELETE FROM mcp_apikeys WHERE name IN "
+                 "DELETE FROM user_mcp_apikeys WHERE name IN "
                  "('legacy-marvis','legacy-api-token')")
     except Exception:
         pass
@@ -168,20 +168,20 @@ def seed_legacy_key():
     """
     key = "8f1c0d3e-2b4a-4c9d-9e11-" + secrets.token_hex(6)
     try:
-        row = sql(UTIL_DB, "SELECT id FROM mcp_apikeys WHERE is_active=1")
+        row = sql(UTIL_DB, "SELECT id FROM user_mcp_apikeys WHERE is_active=1")
     except Exception:
         return None            # 表还没建（服务未起）
     if row:
-        return sql(UTIL_DB, "SELECT api_key FROM mcp_apikeys WHERE is_active=1")[0][0]
+        return sql(UTIL_DB, "SELECT api_key FROM user_mcp_apikeys WHERE is_active=1")[0][0]
     sql_exec(UTIL_DB,
-             "INSERT INTO mcp_apikeys(user_id, name, api_key, is_active, created_at) "
+             "INSERT INTO user_mcp_apikeys(user_id, name, api_key, is_active, created_at) "
              "VALUES (4, 'legacy-marvis', ?, 1, '2026-11-01 10:00:00')", (key,))
     return key
 
 
 def local_util_keys():
     """测试副本里 utilitylog 本地待收编的明文 Key（测试库专用）。"""
-    rows = sql(UTIL_DB, "SELECT api_key FROM mcp_apikeys WHERE is_active=1")
+    rows = sql(UTIL_DB, "SELECT api_key FROM user_mcp_apikeys WHERE is_active=1")
     keys = [r[0] for r in rows]
     rows = sql(UTIL_DB, "SELECT token FROM api_tokens WHERE scope='api'")
     keys += [r[0] for r in rows]
@@ -243,7 +243,7 @@ def main():
     rec("C1", "导入脚本 --dry-run", "rc=0 且列出待导入、未写库",
         f"rc={rc} 待导入行={outp.count('待导入')}", rc == 0 and "计划导入" in outp)
 
-    before = len(sql(UTIL_DB, "SELECT id FROM imported_apikeys")) if _has_ledger() else 0
+    before = len(sql(UTIL_DB, "SELECT id FROM user_imported_apikeys")) if _has_ledger() else 0
     rc, outp, errp = run_script("import_local_apikeys.py", [])
     save("import-apikeys-apply.txt", outp + errp)
     rec("C2", "导入脚本真跑", "rc=0 且备份生成、逐条导入成功",
@@ -331,7 +331,7 @@ def main():
 
 def _has_ledger():
     try:
-        sql(UTIL_DB, "SELECT id FROM imported_apikeys LIMIT 1")
+        sql(UTIL_DB, "SELECT id FROM user_imported_apikeys LIMIT 1")
         return True
     except Exception:
         return False

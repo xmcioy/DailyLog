@@ -167,7 +167,7 @@ class Server:
         db_path = self.app / "data" / "shopping.db"
         con = sqlite3.connect(str(db_path))
         try:
-            con.execute("INSERT OR REPLACE INTO settings (skey, value) VALUES ('allow_register','1')")
+            con.execute("INSERT OR REPLACE INTO shop_settings (skey, value) VALUES ('allow_register','1')")
             con.commit()
         finally:
             con.close()
@@ -178,7 +178,7 @@ class Server:
         if admin:
             con = sqlite3.connect(str(db_path))
             try:
-                con.execute("UPDATE users SET is_admin=1 WHERE username=?", (username,))
+                con.execute("UPDATE user_users SET is_admin=1 WHERE username=?", (username,))
                 con.commit()
             finally:
                 con.close()
@@ -186,7 +186,7 @@ class Server:
 
     def apikey_of(self, username):
         """取长期 apikey（0.6.32：MCP 端点只认它，不认登录 token）。"""
-        rows = self.sql("SELECT apikey FROM users WHERE username=?", (username,))
+        rows = self.sql("SELECT apikey FROM user_users WHERE username=?", (username,))
         if not rows or not rows[0][0]:
             raise AssertionError(f"用户 {username} 没有 apikey")
         return rows[0][0]
@@ -536,7 +536,7 @@ def t_purchase_created_with_item(s):
     assert_eq(it["purchases"][0]["channel"], "山姆", "购买记录渠道")
     assert_eq(it["purchases"][0]["purchase_date"], "2026-10-01", "购买日期")
     # 库里也应真的落在 purchases 表（不是只在 items 上镜像）
-    rows = s.sql("SELECT item_id, price FROM purchases WHERE item_id=?", (iid,))
+    rows = s.sql("SELECT item_id, price FROM shop_purchases WHERE item_id=?", (iid,))
     assert_eq(len(rows), 1, "purchases 表应有一行")
 
 
@@ -588,9 +588,9 @@ def t_delete_cascade_purchases(s):
     tok = s.make_user("ph5", "Ph@123456")
     iid = s.post("/api/add", {"name": "纸巾", "price": 10, "purchase_date": "2026-10-01"}, tok)[1]["id"]
     s.post("/api/add", {"item_id": iid, "price": 11, "purchase_date": "2026-10-10"}, tok)
-    assert_eq(len(s.sql("SELECT id FROM purchases WHERE item_id=?", (iid,))), 2, "删除前应有 2 条")
+    assert_eq(len(s.sql("SELECT id FROM shop_purchases WHERE item_id=?", (iid,))), 2, "删除前应有 2 条")
     s.post("/api/delete", {"id": iid}, tok)
-    assert_eq(len(s.sql("SELECT id FROM purchases WHERE item_id=?", (iid,))), 0, "删除后购买记录应清空")
+    assert_eq(len(s.sql("SELECT id FROM shop_purchases WHERE item_id=?", (iid,))), 0, "删除后购买记录应清空")
 
 
 @case("删除单条购买记录：商品保留，缓存刷新为剩余最近一次")
@@ -599,7 +599,7 @@ def t_purchase_delete(s):
     iid = s.post("/api/add", {"name": "牛奶", "price": 12, "purchase_date": "2026-10-01",
                               "channel": "盒马"}, tok)[1]["id"]
     s.post("/api/add", {"item_id": iid, "price": 15, "purchase_date": "2026-10-20"}, tok)
-    pid = s.sql("SELECT id FROM purchases WHERE item_id=? AND purchase_date=?",
+    pid = s.sql("SELECT id FROM shop_purchases WHERE item_id=? AND purchase_date=?",
                 (iid, "2026-10-20"))[0][0]
     code, d = s.post("/api/purchase/delete", {"id": pid}, tok)
     assert_eq(code, 200, "删除单条购买记录应成功")
@@ -613,7 +613,7 @@ def t_purchase_delete(s):
     code, _ = s.post("/api/purchase/delete", {"id": pid}, other)
     assert_eq(code, 403, "删他人购买记录应 403")
     # 删完最后一条：商品仍在，只是暂时没有购买记录
-    pid2 = s.sql("SELECT id FROM purchases WHERE item_id=?", (iid,))[0][0]
+    pid2 = s.sql("SELECT id FROM shop_purchases WHERE item_id=?", (iid,))[0][0]
     s.post("/api/purchase/delete", {"id": pid2}, tok)
     it = [x for x in s.get("/api/items", tok)[1]["items"] if x["id"] == iid][0]
     assert_eq(it["purchase_count"], 0, "最后一条删掉后次数为 0")
@@ -732,7 +732,7 @@ def t_bootstrap_admin(s):
 
 @case("首次部署：已有用户时不重复创建管理员（重启幂等）")
 def t_bootstrap_idempotent(s):
-    assert_eq(s.sql("SELECT COUNT(*) FROM users")[0][0], 1, "空库启动应恰好 1 个用户")
+    assert_eq(s.sql("SELECT COUNT(*) FROM user_users")[0][0], 1, "空库启动应恰好 1 个用户")
     # 用同一运行目录再跑一次 ensure_schema：应返回 None（不重复建号）
     env = dict(os.environ, SHOPLOG_ROOT=str(s.app),
                SHOPLOG_SITE_DIR=str(s.tmp / "site"))
@@ -741,7 +741,7 @@ def t_bootstrap_idempotent(s):
         cwd=str(SCRIPTS), env=env, capture_output=True, text=True, timeout=60)
     assert_eq(r.returncode, 0, f"重跑 ensure_schema 应成功: {r.stderr[-300:]}")
     assert_true("None" in r.stdout, f"已有用户时不应再建管理员，实际输出: {r.stdout.strip()}")
-    assert_eq(s.sql("SELECT COUNT(*) FROM users")[0][0], 1, "用户数不应变化")
+    assert_eq(s.sql("SELECT COUNT(*) FROM user_users")[0][0], 1, "用户数不应变化")
 
 
 @case("图片：先上传归档，编辑时可删单张并清理磁盘文件")
@@ -1096,7 +1096,7 @@ def t_user_recycle_bin(s):
     assert_eq(s.post("/api/users/active", {"id": uid, "active": False}, admin)[0], 200, "停用应成功")
     assert_eq(s.post("/api/login", {"username": "bin1", "password": "Bin@123456"})[0],
               403, "停用后不能登录")
-    assert_eq(s.sql("SELECT COUNT(*) FROM items WHERE id=?", (iid,))[0][0], 1, "停用不动数据")
+    assert_eq(s.sql("SELECT COUNT(*) FROM shop_items WHERE id=?", (iid,))[0][0], 1, "停用不动数据")
 
     # 2) 移入回收站：正常列表消失、回收站可见、无法登录、数据保留
     code, _ = s.post("/api/users/delete", {"id": uid}, admin)
@@ -1108,7 +1108,7 @@ def t_user_recycle_bin(s):
     assert_eq(s.post("/api/login", {"username": "bin1", "password": "Bin@123456"})[0],
               401, "回收站账号应按不存在处理")
     assert_eq(s.get("/api/items", tok)[0], 401, "旧 token 应失效")
-    assert_eq(s.sql("SELECT COUNT(*) FROM items WHERE id=?", (iid,))[0][0], 1,
+    assert_eq(s.sql("SELECT COUNT(*) FROM shop_items WHERE id=?", (iid,))[0][0], 1,
               "软删除必须保留数据")
     pub = s.get("/api/public", admin)[1]["items"]
     assert_true(all(it["name"] != "回收站测试商品" for it in pub),
@@ -1133,9 +1133,9 @@ def t_user_recycle_bin(s):
     assert_eq(s.post("/api/users/delete", {"id": uid}, admin)[0], 200, "再次软删")
     code, d = s.post("/api/users/purge", {"id": uid}, admin)
     assert_eq(code, 200, "永久删除应成功")
-    assert_eq(s.sql("SELECT COUNT(*) FROM items WHERE user_id=?", (uid,))[0][0], 0,
+    assert_eq(s.sql("SELECT COUNT(*) FROM shop_items WHERE user_id=?", (uid,))[0][0], 0,
               "该用户记录应被删除")
-    assert_eq(s.sql("SELECT COUNT(*) FROM users WHERE id=?", (uid,))[0][0], 0,
+    assert_eq(s.sql("SELECT COUNT(*) FROM user_users WHERE id=?", (uid,))[0][0], 0,
               "用户应被删除")
     assert_true("bin1" not in [u["username"] for u in s.get("/api/users?bin=1", admin)[1]["users"]],
                 "回收站里也应消失")
@@ -1625,8 +1625,8 @@ def t_ext_schema_in_sync(s):
     这里守住两份定义，防止再漂移。"""
     txt = (ROOT / "docs" / "schema.sql").read_text(encoding="utf-8")
     for t, cols in shop.EXT_SCHEMAS.items():
-        m = re.search(r"CREATE TABLE IF NOT EXISTS %s \((.*?)\);" % t, txt, re.S)
-        assert_true(m, f"docs/schema.sql 缺少品类扩展表 {t}")
+        m = re.search(r"CREATE TABLE IF NOT EXISTS %s \((.*?)\);" % shop.ext_table(t), txt, re.S)
+        assert_true(m, f"docs/schema.sql 缺少品类扩展表 {shop.ext_table(t)}")
         have = set(re.findall(r"([a-z_]+)\s+(?:TEXT|INTEGER|REAL|VARCHAR)", m.group(1)))
         have.discard("item_id")
         assert_eq(sorted(have), sorted(cols), f"扩展表 {t} 的列定义与 shop.EXT_SCHEMAS 不一致")
@@ -1674,8 +1674,8 @@ def t_health_on_add(s):
     assert_eq(it["health_grade"], hs["grade"], "A/B/C/D 档次应由后端换算")
     assert_eq(it["health_grade"], "D", "高油高钠零食应是 D 档")
     # 库里也要真的写进去（不是只在接口返回时现算）
-    rows = s.sql("SELECT health_score, health_level FROM items WHERE id=?", (iid,))
-    assert_eq(rows[0][0], hs["score"], "items.health_score 应落库")
+    rows = s.sql("SELECT health_score, health_level FROM shop_items WHERE id=?", (iid,))
+    assert_eq(rows[0][0], hs["score"], "shop_items.health_score 应落库")
     assert_eq(rows[0][1], hs["level"], "items.health_level 应落库")
 
 
@@ -1772,7 +1772,7 @@ def t_update_ext_only(s):
     }, tok)
     assert_eq(code, 200, "更新应成功")
     assert_true(d.get("health_score") is not None, "更新后应回传健康分")
-    rows = s.sql("SELECT nutrition_analysis, eating_method FROM food_items WHERE item_id=?", (iid,))
+    rows = s.sql("SELECT nutrition_analysis, eating_method FROM shop_food_items WHERE item_id=?", (iid,))
     assert_eq(rows[0][0], "碳水偏高，注意份量。", "nutrition_analysis 应落库")
     assert_eq(rows[0][1], "开袋即食。", "eating_method 应落库")
 
@@ -1920,24 +1920,24 @@ def t_mcp_category_required(s):
     assert_eq(code, 200, "MCP 调用本身应 200")
     assert_eq(d["result"]["isError"], True, "缺 category 应报错（不能默默写库）")
     assert_true("category" in d["result"]["content"][0]["text"], "错误信息应说明 category")
-    assert_eq(len(s.sql("SELECT id FROM items WHERE name='无分类锅巴'")), 0, "报错时不应落库")
+    assert_eq(len(s.sql("SELECT id FROM shop_items WHERE name='无分类锅巴'")), 0, "报错时不应落库")
 
     # 2) 枚举外的值：同样报错
     code, d = call({"name": "乱分类锅巴", "price": 9.9, "category": "零食锅巴"})
     assert_eq(d["result"]["isError"], True, "非法分类应报错")
-    assert_eq(len(s.sql("SELECT id FROM items WHERE name='乱分类锅巴'")), 0, "非法分类不应落库")
+    assert_eq(len(s.sql("SELECT id FROM shop_items WHERE name='乱分类锅巴'")), 0, "非法分类不应落库")
 
     # 3) 「食品」是常见误写：自动归一到前端枚举里的「食物」
     code, d = call({"name": "咸蛋黄黑米锅巴", "price": 13.7, "category": "食品"})
     assert_eq(d["result"]["isError"], False, "「食品」应被归一为「食物」并成功")
     iid = json.loads(d["result"]["content"][0]["text"])["id"]
-    rows = s.sql("SELECT category FROM items WHERE id=?", (iid,))
+    rows = s.sql("SELECT category FROM shop_items WHERE id=?", (iid,))
     assert_eq(rows[0][0], "食物", "落库分类应是归一后的「食物」")
     # 归一后要能命中扩展表路由（食品扩展字段真的写进 food_items）
     code, d = call({"name": "归一路由饼干", "price": 8.8, "category": "食品",
                     "nutrition": {"energy_kj": 1800, "fat_g": 20}, "ingredients": "小麦粉、植物油"})
     iid2 = json.loads(d["result"]["content"][0]["text"])["id"]
-    assert_eq(len(s.sql("SELECT item_id FROM food_items WHERE item_id=?", (iid2,))), 1,
+    assert_eq(len(s.sql("SELECT item_id FROM shop_food_items WHERE item_id=?", (iid2,))), 1,
               "归一后的分类应命中 food_items 扩展表")
 
 
@@ -1960,13 +1960,13 @@ def t_cat_fix_creates_ext_row(s):
     assert_true(code in (200, 201), f"建脏数据应成功，得到 {code} {d}")
     iid = d.get("id") or (d.get("item") or {}).get("id")
     assert_true(iid, f"应返回新记录 id：{d}")
-    assert_eq(len(s.sql("SELECT item_id FROM food_items WHERE item_id=?", (iid,))), 0,
+    assert_eq(len(s.sql("SELECT item_id FROM shop_food_items WHERE item_id=?", (iid,))), 0,
               "「其他」品类本不该有 food_items 行")
 
     code, d = call("update_item", {"id": iid, "category": "食物"})
     assert_eq(d["result"]["isError"], False, f"改分类应成功：{d}")
-    assert_eq(s.sql("SELECT category FROM items WHERE id=?", (iid,))[0][0], "食物", "分类应已改为食物")
-    assert_eq(len(s.sql("SELECT item_id FROM food_items WHERE item_id=?", (iid,))), 1,
+    assert_eq(s.sql("SELECT category FROM shop_items WHERE id=?", (iid,))[0][0], "食物", "分类应已改为食物")
+    assert_eq(len(s.sql("SELECT item_id FROM shop_food_items WHERE item_id=?", (iid,))), 1,
               "仅改分类也应补建 food_items 行")
 
 

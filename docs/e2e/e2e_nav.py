@@ -423,7 +423,7 @@ def main():
     salt = secrets.token_hex(16)
     h = hashlib.pbkdf2_hmac("sha256", TEST_PASSWORD.encode(), bytes.fromhex(salt), 120_000)
     c = sqlite3.connect(SHOP_DB)
-    c.execute("UPDATE users SET password_hash=? WHERE username='xmcioy'",
+    c.execute("UPDATE user_users SET password_hash=? WHERE username='xmcioy'",
               (f"pbkdf2_sha256${salt}${h.hex()}",))
     c.commit()
     c.close()
