@@ -181,4 +181,32 @@ else
   dc_warn "缺少 scripts/check_db_grants.py，跳过授权自检"
 fi
 
+# ---------- 7. 静态图片软链自检：site/images 必须可达 ----------
+# 图片实体存运行目录（$APP/images、$APP_UTIL/images），对外由源码站点的 site/images
+# 软链暴露：nginx 的 root 指向源码 site/，而运行目录与源码是分离的两处。
+# 软链缺失或仍指向改名前的旧运行目录时，页面上的图片全部 404，但健康检查、
+# 版本号、MCP 鉴权全都正常 —— 属于「部署通过但功能坏了」的静默故障，必须自检。
+dc_log "⑦ 静态图片软链自检（site/images -> 运行目录 images）"
+check_images_link() {
+  local link="$1" target="$2" label="$3"
+  if [ -d "$link" ]; then
+    dc_log "$label 图片软链可达：${link} -> $(readlink "$link" 2>/dev/null || echo '(实体目录)')"
+    return 0
+  fi
+  if [ "$CHECK_ONLY" = "1" ]; then
+    dc_warn "$label 图片软链${link:+(断链: $link -> $(readlink "$link" 2>/dev/null || echo 无))}；去掉 --check-only 后部署会自动纠正为 $target"
+    return 0
+  fi
+  if [ -L "$link" ]; then
+    dc_warn "$label 图片软链断链（-> $(readlink "$link")），纠正为 $target"
+  fi
+  ln -sfn "$target" "$link" || dc_die "$label 图片软链创建失败：$link"
+  [ -d "$link" ] || dc_die "$label 图片软链${link} 指向 $target 后仍不可达（运行目录是否存在？）"
+  dc_log "$label 图片软链已就绪：${link} -> ${target}"
+}
+check_images_link "$SRC/site/images" "$APP/images" "购物"
+if [ "$SKIP_UTILITY" = "0" ]; then
+  check_images_link "$SRC/utility/site/images" "$APP_UTIL/images" "水电费"
+fi
+
 dc_log "DEPLOY_ALL_OK  版本 ${EXPECT_V}  ·  主站 :${SHOP_PORT}  ·  水电费 :${UTIL_PORT}  ·  单入口 :${WEB_PORT}"
