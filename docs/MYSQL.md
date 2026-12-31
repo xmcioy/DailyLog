@@ -104,7 +104,68 @@ python3 utility/scripts/migrate_unified_users.py            # 真跑，先自动
 
 切回 SQLite：把 `db.engine` 改回 `sqlite`（或设 `DAILYLOG_DB_ENGINE=sqlite`），SQLite 数据不受影响。
 
-## 9. 常见故障
+## 9. 两库合并：原子窗口与迁移校验
+
+### 9.1 必须把「复制」和「切流」当成一个动作
+
+数据复制完成 ≠ 迁移完成。从复制结束到服务真正连上新库之间，进程仍写旧库，
+这段窗口里的写入在切流后会「凭空消失」。0.8.x 合并时踩过一次：
+17:19:46 复制完快照（`util_bills_water` 最大 id=64），17:24:55 通过 MCP 录入的
+12 月水费落进旧库（id=178），17:57:06 才切配置，于是新库里没有这笔账——
+写入链路本身没有任何报错，页面当时也正常，问题在切流后才暴露。
+
+固定顺序（窗口越短越好，全程记录时间戳）：
+
+```
+1. supervisorctl stop dailylog-auth dailylog-shop dailylog-util   # 先停写入
+2. 复制数据（保留原 id / user_id / hash，不重新生成）
+3. 改三份运行配置的 database → dailylog
+4. supervisorctl start ...（起服务后立刻看 /api/version、/api/health）
+5. 跑校验脚本（9.2），差异清零后才允许 drop 旧库
+```
+
+顺序不能颠倒成「先复制、等有空再切」。如果必须留出观察期，就先停写再复制，
+或者复制后立即切——不要让服务停在旧库上继续写。
+
+### 9.2 校验：主键集合 + 行内容哈希
+
+只比 `COUNT(*)` 不够用：一边多一行、另一边也多一行时总数相等；
+行数相等但金额/备注被订正过，COUNT 同样看不出来。用 `scripts/verify_db_migration.py`
+逐表比**主键集合差集**与**共有主键的行内容**：
+
+```bash
+python3 scripts/verify_db_migration.py \
+    --old-config ~/myapp/backups/legacy-db.json \
+    --new-config ~/myapp/dailylog/shop/config.local.json
+
+# CI / 部署脚本用
+python3 scripts/verify_db_migration.py ... --json      # {"ok":false,"tables":[...]}
+
+# 追加表映射 / 追加忽略列
+python3 scripts/verify_db_migration.py ... --map items=shop_items --ignore-cols token
+```
+
+输出每个表的状态（`ok` / `diff` / `skip` / `missing_table`），`diff` 会列出
+「仅旧库有的主键 + 整行」与「内容不同的列（旧值 vs 新值）」，各最多 5 条样本。
+
+退出码：`0` 一致，`1` 有差异，`2` 参数或连接错误。
+
+默认忽略列：`created_at`、`updated_at`、`last_used`、`applied_at`（两库写入时间天然不同）。
+`user_users.token` 这类切库后会重新签发的列，按需用 `--ignore-cols` 排除，不要默认忽略。
+
+### 9.3 差异怎么处理
+
+| 差异类型 | 判断 | 处理 |
+|---|---|---|
+| 仅旧库有行 | 时间戳落在「复制完成 → 切流」窗口内 | 按原主键补迁：`INSERT INTO dailylog.<新表> SELECT * FROM <旧库>.<旧表> WHERE id=...`，补完复跑校验 |
+| 仅旧库有行，且时间戳在复制前 | 复制漏表/漏列 | 按主键范围重传该表 |
+| 新库有、旧库无 | 切流后的正常新增 | 无需处理 |
+| 内容不同 | 可能是切库后的人工订正 | 以业务口径为准，别盲目回滚旧值 |
+
+补迁前先备份：`mysqldump --single-transaction --databases shoppinglog utilitylog > backup.sql`。
+旧库确实要删时，保留 dump 至少一个发布周期，删除后确认 `SHOW DATABASES` 里没有残留。
+
+## 10. 常见故障
 
 | 现象 | 原因 | 处理 |
 |---|---|---|
@@ -114,7 +175,7 @@ python3 utility/scripts/migrate_unified_users.py            # 真跑，先自动
 | `not enough arguments for format string` | 空参数仍被交给 pymysql 做 `%` 格式化（`schema.mysql.sql` 里的 `DATE_FORMAT('%Y-%m')`） | 已在 `shared/db.py` 修复：空参数传 `None` |
 | 水电费启动被判「缺表」 | `REQUIRED_TABLES` 里混进了用户域表 | 已在 `utility/scripts/db_backend.py` 移除 `user_settings` |
 
-## 10. 其它约定
+## 11. 其它约定
 
 - 代码统一走 `shared/db.py`（SQLite 方言自动转译：`PRAGMA`、`sqlite_master`、`INSERT OR IGNORE`、`ON CONFLICT` 等）。
 - `docs/schema.sql` 为双引擎通用版：被索引/主键的文本列用 `VARCHAR`，`settings.key` 因保留字改为 `skey`。
