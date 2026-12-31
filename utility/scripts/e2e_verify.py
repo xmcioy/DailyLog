@@ -10,7 +10,7 @@ UtilityLog 端到端回归验证（0.5.5）
      initialize / tools/list / add_family / add_bill / list_bills
      / get_summary / share_family / list_members / unshare_family / delete_bill
   2) 家庭共享同等权限：被共享者能读、能写、能删（共享即共同管理）
-  3) 网页 API（auth_server）：登录 → /api/me → /api/tokens → 重置 API Key
+  3) 网页 API（auth_server）：登录 → /api/me → /api/tokens 已下线(410)
      → 改密码 → /api/families → 成员增删 → Bearer / Basic 双通道鉴权
   4) 业务不变式：水 amount = water_fee + sewage_fee（分项之和必须自洽）
 
@@ -208,10 +208,6 @@ def cleanup():
                 "DELETE FROM family_members WHERE family_id IN"
                 " (SELECT id FROM families WHERE name=%s)" % repr(FAM),
                 "DELETE FROM families WHERE name=%s" % repr(FAM),
-                "DELETE FROM api_tokens WHERE user_id IN"
-                " (SELECT id FROM users WHERE username LIKE '%s%%')" % TAG,
-                "DELETE FROM mcp_apikeys WHERE user_id IN"
-                " (SELECT id FROM users WHERE username LIKE '%s%%')" % TAG,
                 "DELETE FROM users WHERE username LIKE '%s%%'" % TAG,
             ]:
                 subprocess.run([mysql, "-h" + str(cfg.get("host", "127.0.0.1")),
@@ -480,29 +476,16 @@ def run_all():
     ok = code == 200 and json.loads(body).get("user", {}).get("username") == U_A
     check("已登录 /api/me 返回本人", ok, "code=%s" % code)
 
-    # 首次访问应自动签发一把 API Key，并把明文随这次响应一并返回（仅此一次）
+    # 0.8.7：本地 api_tokens 表下线，两个服务共用主站 mcp_apikeys 一套凭据。
+    # 旧接口保留明确出口（410），避免老客户端拿到空列表误判「没配 Key」。
     code, body = w.get("/api/tokens")
-    tj = json.loads(body) if code == 200 else {}
-    toks = tj.get("tokens", [])
-    check("GET /api/tokens 列出 API Key（新用户自动签发）",
-          code == 200 and len(toks) >= 1, "%d 个" % len(toks))
-    check("首次签发返回一次性明文", bool(tj.get("one_time_plaintext")),
-          "%s…" % str(tj.get("one_time_plaintext", ""))[:8])
-
-    # 再次访问不应再回明文（明文只能出现一次）
-    code2, body2 = w.get("/api/tokens")
-    tj2 = json.loads(body2) if code2 == 200 else {}
-    check("二次访问不再返回明文", not tj2.get("one_time_plaintext"), "")
-
+    check("GET /api/tokens 已下线（410 指向 /api/apikeys）", code == 410, "got %s" % code)
     code, body = w.post("/api/tokens/reset")
-    newtok = json.loads(body).get("token", "") if code == 200 else ""
-    check("POST /api/tokens/reset 重置 API Key", bool(newtok),
-          "%s…（明文仅此一次返回）" % newtok[:8])
+    check("POST /api/tokens/reset 已下线（410）", code == 410, "got %s" % code)
 
-    # 0.5.2：scope 校验。API Key（scope='api'）只用于 API / MCP 的 Bearer 通道，
-    # 不应被当成网页会话 Cookie 使用（此前 scope 字段只写不读，两者完全等价）。
-    code, _ = w.get("/api/me", {"Cookie": "ul_token=" + newtok})
-    check("API Key 冒充网页会话 Cookie 被拒绝", code == 401, "got %s" % code)
+    # 会话令牌不能当 Bearer Key 用：Bearer 只认主站签发的长期 Key。
+    code, _ = w.get("/api/bills", {"Authorization": "Bearer not-a-real-key"})
+    check("伪造 Bearer Key 被拒绝", code in (401, 403), "got %s" % code)
     code, _ = w.get("/api/me", {"Authorization": "Bearer " + newtok})
     check("同一把 Key 走 Bearer 通道正常", code == 200, "got %s" % code)
 

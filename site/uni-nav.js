@@ -15,9 +15,8 @@
  *      **未登录**渲染，绝不弹窗报错。
  *   3. 未登录只显示「登录」；登录页 / 注册页不显示用户区（否则会出现指向自身的
  *      「登录」按钮）。
- *   4. 设置：购物 Tab 优先触发页面内的 #settingsBtn（打开主站设置弹窗），没有就
- *      调 window.openSettings()，再没有就回首页；水电费 Tab 直接跳
- *      /utility/settings.html。
+ *   4. 设置：两个 Tab 都跳同一个 /settings.html（账号信息 / MCP Key / 改密码 /
+ *      水电费家庭共享都在这一页）。不再区分 Tab，也不再触发页面内弹窗。
  *   5. 退出：POST /api/logout（主站唯一登出入口，服务端下发 Max-Age=0 才能清掉
  *      HttpOnly Cookie），然后回 /login.html。不走 /utility/logout。
  *   6. 只注入一条：页面里已有 #uniNav 就不再插；不改动页面自己的 header 内容。
@@ -62,8 +61,6 @@
     "border-bottom:1px solid #e5e7eb;box-shadow:0 1px 3px rgba(0,0,0,.05);",
     "font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif;",
     "white-space:nowrap;overflow:hidden}",
-    "#uniNav .uni-brand{color:#111827;font-size:13.5px;font-weight:700;letter-spacing:.3px;",
-    "white-space:nowrap;flex:0 0 auto}",
     "#uniNav .uni-tabs{display:flex;align-items:center;gap:4px;flex:0 0 auto}",
     "#uniNav .uni-tab{display:inline-flex;align-items:center;justify-content:center;height:36px;",
     "padding:0 12px;border-radius:9px;font-size:13.5px;color:#4b5563;text-decoration:none;",
@@ -84,7 +81,6 @@
     /* 深色页面（主站深色模式）下换成深底浅字，两套背景都读得清 */
     "html[data-theme=\"dark\"] #uniNav{background:#111827;color:#e5e7eb;border-bottom-color:#1f2937;",
     "box-shadow:0 1px 3px rgba(0,0,0,.4)}",
-    "html[data-theme=\"dark\"] #uniNav .uni-brand{color:#f9fafb}",
     "html[data-theme=\"dark\"] #uniNav .uni-tab{color:#cbd5e1}",
     "html[data-theme=\"dark\"] #uniNav .uni-tab:hover{background:#1f2937;color:#fff}",
     "html[data-theme=\"dark\"] #uniNav .uni-tab.on{background:#374151;color:#fff}",
@@ -97,7 +93,6 @@
        所以按钮收边距、用户名优先被压缩（ellipsis），触控高度仍保持 36px。 */
     "@media (max-width:600px){",
     "#uniNav{padding:0 6px;gap:3px;min-height:50px}",
-    "#uniNav .uni-brand{display:none}",
     "#uniNav .uni-tabs{gap:2px}",
     "#uniNav .uni-tab{padding:0 8px;font-size:12.5px;height:36px}",
     "#uniNav .uni-user{gap:4px;min-width:0;flex:1 1 auto;justify-content:flex-end}",
@@ -122,16 +117,12 @@
     return n;
   }
 
-  // ---- 设置入口：购物 Tab 打开主站设置弹窗，水电费 Tab 跳设置页 ----
+  // ---- 设置入口：全站唯一设置页 /settings.html（0.8.7） ----
+  // 以前两个 Tab 各有一套：购物 Tab 触发页面内的 #settingsBtn 弹窗、水电费 Tab 跳
+  // /utility/settings.html，于是「改密码 / MCP Key」被实现两遍、还要两边分别同步。
+  // 现在统一成一个页面：账号信息、MCP Key、改密码、水电费家庭共享都在同一处。
   function openSettings() {
-    if (currentKey() === "utility") {
-      location.href = "/utility/settings.html";
-      return;
-    }
-    var btn = document.getElementById("settingsBtn");
-    if (btn) { btn.click(); return; }
-    if (typeof window.openSettings === "function") { window.openSettings(); return; }
-    location.href = "/";
+    location.href = "/settings.html";
   }
 
   // ---- 退出：主站是唯一登出入口（Cookie 是 HttpOnly，必须服务端下发过期头） ----
@@ -158,17 +149,9 @@
     name.setAttribute("data-uni-nav", "name");
     box.appendChild(name);
 
-    // 水电费 Tab：设置是真链接（不依赖 JS，脚本出错也能进设置页）；
-    // 购物 Tab：设置是按钮，点了打开主站设置弹窗
-    var set;
-    if (currentKey() === "utility") {
-      set = el("a", "uni-act", "设置");
-      set.href = "/utility/settings.html";
-    } else {
-      set = el("button", "uni-act", "设置");
-      set.type = "button";
-      set.addEventListener("click", openSettings);
-    }
+    // 设置是全站唯一页面，两个 Tab 行为一致：真链接（不依赖 JS，脚本出错也能进）
+    var set = el("a", "uni-act", "设置");
+    set.href = "/settings.html";
     set.setAttribute("data-uni-nav", "settings");
     box.appendChild(set);
 
@@ -201,8 +184,6 @@
     nav.id = "uniNav";
     nav.setAttribute("role", "navigation");
     nav.setAttribute("data-uni-nav", currentKey());
-
-    nav.appendChild(el("span", "uni-brand", "家庭账本"));
 
     var tabs = el("div", "uni-tabs");
     var cur = currentKey();

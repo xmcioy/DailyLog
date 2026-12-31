@@ -17,7 +17,8 @@
 认证通道（三条，全部指向统一 users 表）
   - Cookie：``shopping_token``（主站签发，Path=/ 所以 /utility/ 自动带上）；
             兼容读取旧 ``ul_token``，登录态本身由主站 /api/me 校验
-  - Bearer：本库 mcp_apikeys / api_tokens 的长期 Key（scope=api）
+  - Bearer：主站 shoppinglog.mcp_apikeys 签发的长期 Key（全站唯一凭据源，
+            购物记录与水电费共用同一把；本库不再自建 Key 表）
   - Basic ：委托主站 /api/auth/verify-password 校验（回环 + 共享密钥）
 
 凭据说明：
@@ -25,7 +26,8 @@
   - 后端：SQLite 默认 / MySQL 可选（UL_BACKEND + 运行目录 db_config.json）
   - 路径：静态模板取自源码 site/（随仓库），运行时数据（data/、db、日志、配置）位于
     运行目录 APP_DIR（UL_APP_DIR 优先 → UL_ROOT → 仓库根）
-会话 token 持久化于 api_tokens 表（绑定 user_id）；user_id 已与统一 users.id 对齐
+会话 token 只由主站签发并存储（Cookie 携带），本库不做持久化；
+0.8.7 起本地 api_tokens / mcp_apikeys 两张表已下线，user_id 与统一 users.id 对齐
 """
 import base64
 import email.parser
@@ -113,7 +115,10 @@ def wait_for_db(max_wait=90, interval=3):
 
 
 def ensure_auth_tables():
-    """确保 api_tokens / user_settings / mcp_apikeys / unified_users 存在（启动时调用）
+    """确保 user_settings / unified_users 存在（启动时调用）
+
+    0.8.7：本地 api_tokens 与 mcp_apikeys 已下线 —— 全站凭据唯一真相是主站的
+    shoppinglog.mcp_apikeys，两个服务共用同一把 Key，本地只保留会话/映射所需的表。
 
     注意：本地 ``users`` 表自 0.7.0 起**不再是认证源**（认证统一走 ShoppingLog）。
     这里仍保留它的 DDL，只是为了让老库升级时表结构一致、历史数据可查；
@@ -132,16 +137,6 @@ def ensure_auth_tables():
                 is_active TINYINT NOT NULL DEFAULT 1,
                 PRIMARY KEY (id), UNIQUE KEY uq_users_username (username)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-            CREATE TABLE IF NOT EXISTS api_tokens (
-                id BIGINT NOT NULL AUTO_INCREMENT,
-                user_id BIGINT NOT NULL,
-                token VARCHAR(255) NOT NULL,
-                scope VARCHAR(32) NOT NULL DEFAULT 'bill:write',
-                expires_at VARCHAR(32),
-                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                last_used VARCHAR(32),
-                PRIMARY KEY (id), UNIQUE KEY uq_api_tokens_token (token)
-            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
             CREATE TABLE IF NOT EXISTS user_settings (
                 user_id BIGINT NOT NULL PRIMARY KEY,
                 model_api_base VARCHAR(512),
@@ -149,18 +144,6 @@ def ensure_auth_tables():
                 model_name VARCHAR(128),
                 theme VARCHAR(16) DEFAULT 'light',
                 updated_at VARCHAR(32)
-            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-            CREATE TABLE IF NOT EXISTS mcp_apikeys (
-                id BIGINT NOT NULL AUTO_INCREMENT,
-                user_id BIGINT NOT NULL,
-                name VARCHAR(64) NOT NULL,
-                api_key VARCHAR(64) NOT NULL,
-                is_active TINYINT NOT NULL DEFAULT 1,
-                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                last_used DATETIME,
-                PRIMARY KEY (id),
-                UNIQUE KEY uq_mcp_apikeys_key (api_key),
-                KEY idx_mcp_apikeys_user (user_id)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
             """
         else:
@@ -173,15 +156,6 @@ def ensure_auth_tables():
                 created_at    TEXT NOT NULL DEFAULT (datetime('now','localtime')),
                 is_active     INTEGER NOT NULL DEFAULT 1
             );
-            CREATE TABLE IF NOT EXISTS api_tokens (
-                id         INTEGER PRIMARY KEY AUTOINCREMENT,
-                user_id    INTEGER NOT NULL REFERENCES users(id),
-                token      TEXT NOT NULL UNIQUE,
-                scope      TEXT NOT NULL DEFAULT 'bill:write',
-                expires_at TEXT,
-                created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
-                last_used  TEXT
-            );
             CREATE TABLE IF NOT EXISTS user_settings (
                 user_id         INTEGER PRIMARY KEY REFERENCES users(id),
                 model_api_base  TEXT,
@@ -190,16 +164,6 @@ def ensure_auth_tables():
                 theme           TEXT DEFAULT 'light',
                 updated_at      TEXT
             );
-            CREATE TABLE IF NOT EXISTS mcp_apikeys (
-                id         INTEGER PRIMARY KEY AUTOINCREMENT,
-                user_id    INTEGER NOT NULL REFERENCES users(id),
-                name       TEXT NOT NULL,
-                api_key    TEXT NOT NULL UNIQUE,
-                is_active  INTEGER NOT NULL DEFAULT 1,
-                created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
-                last_used  TEXT
-            );
-            CREATE INDEX IF NOT EXISTS idx_mcp_apikeys_user ON mcp_apikeys(user_id);
             """
         conn.executescript(ddl)
         conn.commit()
@@ -219,166 +183,6 @@ def ensure_auth_tables():
 # 需要用户信息一律用 unified_auth.unified_user_by_id / _by_name / list_unified_users。
 
 
-def issue_token(user_id, scope="session"):
-    token = secrets.token_urlsafe(32)
-    with _lock:
-        conn = get_conn()
-        conn.execute(
-            "INSERT INTO api_tokens(user_id, token, scope, expires_at) VALUES (?,?,?,?)",
-            (user_id, token, scope,
-             time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() + SESSION_LIFE))))
-        conn.commit()
-        conn.close()
-    return token
-
-
-def revoke_token(token):
-    if not token:
-        return
-    with _lock:
-        conn = get_conn()
-        conn.execute("DELETE FROM api_tokens WHERE token=?", (token,))
-        conn.commit()
-        conn.close()
-
-
-# ---------------- 长期 API Key（供技能 / 外部脚本调用）----------------
-#
-# 与网页 session 区分：session 存在同一张 api_tokens 表但 scope='session'、
-# 带过期时间；API key 为 scope='api' 且不过期。
-# 重置 API key 只删 scope='api' 的记录，不会把用户从网页踢下线。
-
-API_SCOPE = "api"
-
-
-def issue_api_token(user_id):
-    """为指定用户新建一个长期 API key（scope='api'，不过期）"""
-    token = secrets.token_urlsafe(32)
-    with _lock:
-        conn = get_conn()
-        conn.execute(
-            "INSERT INTO api_tokens(user_id, token, scope, expires_at) VALUES (?,?,?,NULL)",
-            (user_id, token, API_SCOPE))
-        conn.commit()
-        conn.close()
-    return token
-
-
-def list_api_tokens(user_id):
-    """列出该用户的 API key（不含明文，只给前缀与元信息）"""
-    conn = get_conn()
-    try:
-        rows = conn.execute(
-            "SELECT id, token, created_at, last_used FROM api_tokens "
-            "WHERE user_id=? AND scope=? ORDER BY id DESC",
-            (user_id, API_SCOPE)).fetchall()
-        out = []
-        for r in rows:
-            t = r["token"] or ""
-            out.append({
-                "id": r["id"],
-                # 只展示前缀，避免完整凭据出现在页面/日志/截图里
-                "prefix": (t[:6] + "…" + t[-4:]) if len(t) > 12 else "…",
-                "created_at": r["created_at"],
-                "last_used": r["last_used"],
-            })
-        return out
-    finally:
-        conn.close()
-
-
-def reset_api_token(user_id):
-    """吊销该用户全部 API key 并新建一个，返回明文（仅此一次可见）"""
-    with _lock:
-        conn = get_conn()
-        conn.execute("DELETE FROM api_tokens WHERE user_id=? AND scope=?",
-                     (user_id, API_SCOPE))
-        conn.commit()
-        conn.close()
-    return issue_api_token(user_id)
-
-
-# ---------------- MCP 长期 API Key（本地 mcp_apikeys 表，UUID4）----------------
-#
-# ⚠️ 0.7.1 起本表**不再参与鉴权**：全站长期凭据的唯一真相是主站的
-# shoppinglog.mcp_apikeys（Bearer 走 unified_auth.verify_apikey，
-# /api/apikeys* 端点代理到主站）。这里保留读写函数只做两件事：
-#   ① 老数据留档，便于人工核对与回滚；② import_local_apikeys.py 读源数据。
-# 所以看到本文件里还有这些函数，不等于水电费还能自己发 key —— 别再给它接回
-# 鉴权路径，否则「一处吊销、两边失效」的保证就破了。
-
-def _mask_key(k):
-    k = k or ""
-    return (k[:8] + "…" + k[-4:]) if len(k) > 14 else "…"
-
-
-def list_mcp_keys(user_id):
-    """本人 Key 列表：返回**完整明文** api_key（网页需要可复制，不再"仅创建时可见"）。
-
-    安全边界：本函数只按 user_id 查本人数据，仅供 GET /api/apikeys（登录态、本人）
-    调用；他人 Key 不经过这里（家庭共享只共享账单，不共享凭据），因此不存在
-    借列表接口拿到别人 Key 的路径。
-    """
-    conn = get_conn()
-    try:
-        rows = conn.execute(
-            "SELECT id, name, api_key, is_active, created_at, last_used FROM mcp_apikeys "
-            "WHERE user_id=? ORDER BY id DESC", (user_id,)).fetchall()
-        out = []
-        for r in rows:
-            d = dict(r)
-            full = d.get("api_key") or ""
-            out.append({
-                "id": d.get("id"),
-                "name": d.get("name") or "",
-                "api_key": full,              # 明文：仅供本人页面渲染 + 复制
-                "prefix": _mask_key(full),    # 脱敏：兼容旧前端 / 日志展示
-                "is_active": int(d.get("is_active") or 0),
-                "created_at": d.get("created_at"),
-                "last_used": d.get("last_used"),
-            })
-        return out
-    finally:
-        conn.close()
-
-
-def create_mcp_key(user_id, name=None):
-    """新建一把 UUID4 格式的 MCP key，返回 (明文, name)；明文仅此一次可见"""
-    key = str(uuid.uuid4())
-    name = (name or "").strip()[:64] or ("key-" + key[:8])
-    with _lock:
-        conn = get_conn()
-        try:
-            conn.execute(
-                "INSERT INTO mcp_apikeys(user_id, name, api_key, is_active, created_at) "
-                "VALUES (?,?,?,1,?)",
-                (user_id, name, key, _now_str()))
-            conn.commit()
-        finally:
-            conn.close()
-    return key, name
-
-
-def delete_mcp_key(user_id, key_id):
-    """删除（吊销）一把 key；只允许操作自己的 key。返回 (ok, message)"""
-    try:
-        key_id = int(key_id)
-    except (TypeError, ValueError):
-        return False, "缺少有效 id"
-    with _lock:
-        conn = get_conn()
-        try:
-            row = conn.execute("SELECT id FROM mcp_apikeys WHERE id=? AND user_id=?",
-                               (key_id, user_id)).fetchone()
-            if row is None:
-                return False, "Key 不存在或无权操作"
-            conn.execute("DELETE FROM mcp_apikeys WHERE id=? AND user_id=?", (key_id, user_id))
-            conn.commit()
-        finally:
-            conn.close()
-    return True, "已删除"
-
-
 def change_password(username, old_password, new_password):
     """修改密码（0.7.0：统一用户体系）。
 
@@ -389,52 +193,11 @@ def change_password(username, old_password, new_password):
     return unified_auth.change_password(username, old_password, new_password)
 
 
-def token_user(token, scopes=None):
-    """token -> (user_id, username)；无效 / 停用 / scope 不符返回 None
-
-    scopes=None 表示不限制 scope（仅供内部确认 token 是否存在时使用）；
-    网页 Cookie 只接受 scope='session'，API / MCP 的 Bearer 接受 scope='api'。
-
-    0.7.0：``api_tokens.user_id`` / ``mcp_apikeys.user_id`` 已与统一 users.id
-    对齐（迁移脚本负责历史数据），因此这里 JOIN 的是本地 ``unified_users``
-    映射表；映射表缺这一行时回退查历史 ``users`` 表（迁移前的老库）。
-    """
-    if not token:
-        return None
-    conn = get_conn()
-    try:
-        scope_clause = ""
-        args = [token, _now_str()]
-        if scopes:
-            scope_clause = " AND t.scope IN (%s)" % ",".join("?" * len(scopes))
-            args += list(scopes)
-        row = conn.execute(
-            "SELECT t.user_id FROM api_tokens t WHERE t.token=? "
-            "AND (t.expires_at IS NULL OR t.expires_at > ?)" + scope_clause,
-            tuple(args)).fetchone()
-        if row is not None:
-            user = unified_auth.unified_user_by_id(row["user_id"])
-            # 账号停用后，已签发的 token 立即失效
-            if not user or not int(user.get("is_active") or 0):
-                return None
-            conn.execute("UPDATE api_tokens SET last_used=? WHERE token=?", (_now_str(), token))
-            conn.commit()
-            return int(user["id"]), user["username"]
-        # 0.7.1：不再回退查本地 mcp_apikeys —— 长期 Key 的唯一真相是主站
-        # （见 auth_from_bearer -> unified_auth.verify_apikey）。本地表只留档，
-        # 若这里仍接受，吊销后的 Key 还能从水电费侧进来，统一凭据就名存实亡了。
-        return None
-    finally:
-        conn.close()
-
-
-
 # ---------------- 鉴权 ----------------
 
-# 网页会话 token 的 scope；API Key 走 Bearer，见 API_SCOPE
-SESSION_SCOPES = ("session",)
-# Bearer 通道：0.7.1 起**只认主站签发的长期 Key**（unified_auth.verify_apikey），
-# 本地的 api_tokens / mcp_apikeys 都不再参与 Bearer 鉴权。
+# 0.8.7：本地 api_tokens 表已下线（全站一套凭据，见主站 mcp_apikeys），
+# 会话令牌只由主站签发、只由 unified_auth.verify_session 校验，本地不再持有副本。
+# Bearer 通道：只认主站签发的长期 Key（unified_auth.verify_apikey）。
 # 0.5.6 起就不接受 scope='session'：会话 token 会随登录轮换/过期，一旦被当成
 # API Key 填进 MCP 配置，就表现为「时好时坏 401」。两个值必须严格分离。
 # 常量保留只为文档化历史语义，新代码不要再传它去查库。
@@ -452,8 +215,8 @@ def auth_from_cookie(headers):
     """Cookie 通道：优先统一 ``shopping_token``，其次兼容旧 ``ul_token``。
 
     统一后 Cookie 由主站签发/校验，因此会话 token 必须先交给 ShoppingLog
-    ``/api/me`` 验一遍（走 unified_auth 的 60s 缓存）；本地 api_tokens 表只保留
-    scope='api' 的长期 Key 与历史遗留会话，把「谁说我登录了」的唯一裁判权交给主站。
+    ``/api/me`` 验一遍（走 unified_auth 的 60s 缓存）。0.8.7 起本地不再保存会话副本，
+    「谁说我登录了」的唯一裁判权完全在主站。
     """
     cookie = headers.get("Cookie", "")
     vals = {}
@@ -471,19 +234,16 @@ def auth_from_cookie(headers):
         user = unified_auth.verify_session(token)
         if user and int(user.get("is_active") or 0):
             return int(user["id"]), user["username"]
-        # 回退：本地历史会话 token（0.7.0 之前签发、尚未被主站接管的老会话）
-        hit = token_user(token, SESSION_SCOPES)
-        if hit:
-            return hit
+        # 0.8.7：本地历史会话回退已移除 —— api_tokens 表下线后本地不再保存会话副本，
+        # 会话只认主站 verify_session 校验。老会话（0.7.0 之前签发）重新登录一次即可。
     return None
 
 
 def auth_from_bearer(headers):
     """Bearer 通道：**只认主站签发的长期 Key**（0.7.1 全站一套凭据）。
 
-    本地 ``mcp_apikeys`` / ``api_tokens(scope='api')`` 自 0.7.1 起不再作为鉴权源
-    （导入脚本已把它们收编进主站，本地只留档）。好处是「一处吊销、两边同时失效」
-    天然成立，不需要两边各维护一份吊销状态。
+    0.7.1 起本地表不再作为鉴权源，0.8.7 起两张本地表直接下线（数据已收编进主站）。
+    「一处吊销、两边同时失效」因此天然成立，不需要两边各维护一份吊销状态。
     """
     auth = headers.get("Authorization", "")
     if not auth.startswith("Bearer "):
@@ -638,21 +398,11 @@ class Handler(BaseHTTPRequestHandler):
         shared_http.send_redirect(self, location)
 
     def _handle_logout(self):
-        """退出登录：删本地会话记录 + 清统一 Cookie，回统一登录页。
+        """退出登录：清统一 Cookie，回统一登录页。
 
-        主站 users.token 无法由本站直接改（不是一个库），但它在下一次
-        /api/me 校验时仍是有效的 —— 所以这里至少要保证：
-        ① 本地 api_tokens 里的历史会话被删除；② 浏览器 Cookie 被清掉。
-        用户下次访问任何页面都会被网关判定未登录，效果等同退出。
+        0.8.7：本地不再保存会话副本（api_tokens 已下线），登出就是清 Cookie；
+        会话有效性由主站 verify_session 判定，下次访问任何页面都会被网关判定未登录。
         """
-        cookie = self.headers.get("Cookie", "")
-        for part in cookie.split(";"):
-            part = part.strip()
-            if "=" not in part:
-                continue
-            k, v = part.split("=", 1)
-            if k.strip() == COOKIE_NAME or k.strip() in LEGACY_COOKIE_NAMES:
-                revoke_token(v.strip())
         shared_http.send_redirect(
             self, unified_auth.unified_login_url("/utility/"),
             extra_headers=[("Set-Cookie", h) for h in clear_session_cookie_headers()])
@@ -901,16 +651,9 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/tokens":
-            toks = list_api_tokens(uid)
-            # 新注册的用户还没有 API Key。与其让设置页空着、逼用户猜要「重置」，
-            # 首次访问时直接签发一把，并把明文随这次响应一并返回（仅此一次）。
-            # 列表接口平时只回前缀，绝不回明文 —— 明文只在这一条路径上出现。
-            plaintext = None
-            if not toks:
-                plaintext = reset_api_token(uid)
-                toks = list_api_tokens(uid)
-            self._json({"ok": True, "tokens": toks,
-                        "one_time_plaintext": plaintext})
+            # 0.8.7：本地 api_tokens 表已下线，全站唯一凭据是主站 mcp_apikeys。
+            # 保留一个明确出口，避免老客户端拿到空列表后误以为「尚未配置 Key」。
+            self._json_err("该接口已下线：全站统一使用 MCP API Key，请改用 /api/apikeys", 410)
             return
 
         if path == "/api/apikeys":
@@ -1194,10 +937,8 @@ class Handler(BaseHTTPRequestHandler):
             return (form.get(k) or [""])[0].strip()
 
         if path == "/api/tokens/reset":
-            token = reset_api_token(uid)
-            # 明文只在此次响应中返回，之后页面只显示前缀
-            self._json({"ok": True, "token": token,
-                        "note": "请立即复制保存，之后无法再查看完整值"})
+            # 0.8.7：改用 /api/apikeys 创建/删除，全局一把 Key 两个服务共用。
+            self._json_err("该接口已下线：请在设置页管理 MCP API Key（/api/apikeys）", 410)
             return
 
         # /api/apikeys 与 /api/apikeys/delete 已在 do_POST 入口代理到主站（0.7.1），
@@ -1312,6 +1053,12 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path in ("/logout", "/logout.html"):
             self._handle_logout()
+            return
+        if path in ("/settings", "/settings.html"):
+            # 0.8.7：设置已收敛到全站唯一页面 /settings.html（由主站提供）。
+            # 以前这里有一份独立的设置页，把「改密码 / MCP Key」各实现一遍；
+            # 现在只做 302，旧书签和历史链接继续可用。
+            self._redirect("/settings.html")
             return
         user = current_user(self.headers)
         if user:

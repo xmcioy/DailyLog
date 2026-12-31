@@ -81,7 +81,8 @@ def now_expr():
 REQUIRED_TABLES = {
     "users", "families",
     "bills_water", "bills_electric", "bills_gas",
-    "api_tokens", "user_settings",
+    # 0.8.7：api_tokens 已下线（全站统一 MCP API Key），不再作为必需表。
+    "user_settings",
     # 0.6.0：阶梯分档子表。加入必需表清单后，旧库首次连接就会补建，
     # 否则老库升级后 add_bill 写分档会直接撞 "no such table: bill_tiers"。
     "bill_tiers",

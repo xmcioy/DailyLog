@@ -5,6 +5,92 @@
 
 ---
 
+## 0.8.7（2026-12-31）
+
+**设置合并为一个页面，凭据表合并为一套：全站只留一个设置入口、一套 API Key**
+
+### 一、顶栏去掉「家庭账本」
+
+`site/uni-nav.js` 里那句 `nav.appendChild(el("span","uni-brand","家庭账本"))` 删掉，
+配套的 `.uni-brand` 样式（亮色 / 暗色 / 移动端隐藏三处）一并清理。顶栏最左不再是
+一句品牌文案，而是直接进入「购物记录 / 水电费」两个 Tab —— 站点本身已经叫
+ShoppingLog，再挂一个「家庭账本」既不属于任一 Tab，也和页面标题重复。
+
+### 二、设置合并为全站唯一 `/settings.html`
+
+改之前，点「设置」会按当前 Tab 分流到两套完全不同的界面：
+
+| Tab | 设置落点 | 内容 |
+|---|---|---|
+| 购物记录 | `site/index.html` 内的 `#settingsModal` 弹窗 | 我的账号 / MCP API Key / 修改密码 / 用户管理 |
+| 水电费 | `utility/site/settings.html` 独立页 | MCP API Key / 修改密码 / 家庭共享 |
+
+同一件事（改密码、管 Key）在两个地方各写一遍，字段名、提示文案、成功后的行为都不完全一致，
+改一处很容易漏另一处。现在统一：
+
+- 新增 `site/settings.html`（全站唯一设置页），四块内容：**我的账号 / MCP API Key /
+  修改密码 / 水电费 · 家庭共享**；
+- `uni-nav.js` 的 `openSettings()` 不再按 Tab 分流，一律 `location.href = "/settings.html"`；
+  `buildUserArea()` 里两个 Tab 的设置都是真链接（可中键新开、可复制网址），不再是「一个按钮 + 一个链接」；
+- 水电费旧路径 `/utility/settings.html`、`/utility/settings` 由 `auth_server.py` 302 到
+  `/settings.html`，旧书签继续可用；
+- 旧 `utility/site/settings.html` 从仓库移除（git 历史可恢复）。
+
+「家庭共享」是水电费独有业务，仍留在这一页，但不再是一个独立设置页——它只是设置页的最后一块。
+
+### 三、凭据表合并：`utilitylog` 侧不再有自己的 Key 表
+
+这是本次真正的结构性改动。`utilitylog` 库长期存在两张与实际鉴权无关的凭据表：
+
+| 表 | 行数 | 实际用途 | 处置 |
+|---|---|---|---|
+| `api_tokens` | 8（7 条 `scope='session'` 历史会话 + 1 条 `scope='api'`） | 0.7.0 之前的本地会话；`scope='api'` 那把 0.7.1 已导入主站 | 下线 |
+| `mcp_apikeys` | 1（`marvis-mcp`，已作为 id=9 导入主站） | 本地 MCP Key 留档 | 下线 |
+
+改动前先核对过主站 `shoppinglog.mcp_apikeys` 已完整收编本地两条记录（id=9 对应本地
+`013c5c25…`，id=10 `legacy-api-token` 对应本地 `api_tokens` id=178 的 `A9qr0_0e…`），
+本地无任何「主站尚未收编的凭据」，因此可以安全下线。
+
+代码层（`utility/auth_server.py`）：
+
+- 删除 `ensure_auth_tables()` 中两张表的 DDL（MySQL / SQLite 两种方言各一段）；
+- 删除本地 token 存取函数：`issue_token` / `revoke_token` / `issue_api_token` /
+  `list_api_tokens` / `reset_api_token` / `token_user`；
+- 删除本地 Key 存取函数：`list_mcp_keys` / `create_mcp_key` / `delete_mcp_key` / `_mask_key`；
+- `auth_from_cookie()` 去掉「本地历史会话回退」，会话只认主站 `verify_session`；
+- `_handle_logout()` 不再尝试删本地会话记录，登出就是清 Cookie；
+- `GET /api/tokens`、`POST /api/tokens/reset` 返回 **410** 并指向 `/api/apikeys`
+  （老客户端拿到空列表会误判「没配 Key」，给个明确出口比静默返回空更安全）；
+- `db_backend.REQUIRED_TABLES` 去掉 `api_tokens`，旧库不再被要求补建这张表。
+
+数据层：两张表 `RENAME` 为 `api_tokens_deprecated_0807` / `mcp_apikeys_deprecated_0807`
+留档，**没有做物理删除**，随时可以改回原名回滚。下线前已 `mysqldump`
+（`--skip-lock-tables --single-transaction`，`ul_app` 无 LOCK TABLES 权限）备份到本地。
+
+下线后「一处吊销、两边同时失效」不再依赖两边各自的吊销状态：凭据只有主站一份，
+`/api/apikeys` 与 `/utility/api/apikeys` 返回完全相同的结果，购物记录与水电费的 MCP
+共用同一把 Key。
+
+### 验证
+
+- `scripts/run_tests.py`：**243 通过 / 0 失败**（main 80 / utility 120 / mcp 43）；
+- 登录态实测：`/utility/api/me` → 200 `xmcioy`；`/api/tokens` 与 `/api/tokens/reset` → 410；
+  `/api/apikeys` 与 `/utility/api/apikeys` 返回同一批 Key（id=10 / 9 / 1）；
+  `/utility/api/families` → 200「浦发虹湾」；
+- 真实浏览器（Edge 内核 + CDP，桌面 1280×800 / 手机 390×844 模拟）：
+  顶栏文本为「购物记录 水电费 xmcioy 设置 退出登录」，**不含「家庭账本」**；
+  两个 Tab 的设置都是 `A[href="/settings.html"]`；设置页四块内容完整、无横向溢出；
+- 页面状态：`/settings.html` 200，`/utility/settings.html` 与 `/utility/settings` 302 到
+  `/settings.html`。
+
+### 遗留
+
+- `site/index.html` 里旧 `#settingsModal` 的 HTML 与内部绑定仍保留（该文件 22 万字符，
+  大范围删改容易引入回归），但 `openSettings()` 已改为跳转，弹窗不再可达；
+- 两张 `_deprecated_0807` 表留档观察，确认无回滚需求后再物理删除。
+
+---
+
 ## 0.8.6（2026-12-31）
 
 **修主站启动竞态：数据库比应用晚起会一路撞进 supervisor FATAL，造成成片 502**

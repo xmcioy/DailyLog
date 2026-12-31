@@ -42,9 +42,9 @@
 | POST | `/api/bills/check` | 必须 | 保存前探测该家庭当月该费种是否已有账单（0.5.3），见 4.8b |
 | GET | `/data.js` | 必须 | 按当前登录用户动态导出数据（`window.UTILITY_DATA = {...};`） |
 | GET | `/api/me` | 必须 | 当前登录用户信息 |
-| GET | `/api/tokens` | 必须 | API Key 列表（仅前缀）；**列表为空时自动签发一把并一次性返回明文** |
-| POST | `/api/tokens/reset` | 必须 | 重置 API Key，返回一次明文（旧 Key 立即失效） |
-| GET | `/api/apikeys` | 必须 | MCP API Key 列表（`mcp_apikeys` 表；一用户多把，**本人可见完整明文** + 脱敏 `prefix`） |
+| GET | `/api/tokens` | 必须 | **0.8.7 已下线，返回 410**，改用 `/api/apikeys` |
+| POST | `/api/tokens/reset` | 必须 | **0.8.7 已下线，返回 410**，改用 `/api/apikeys` |
+| GET | `/api/apikeys` | 必须 | MCP API Key 列表（代理主站 `shoppinglog.mcp_apikeys`，全站唯一凭据源；一用户多把，**本人可见完整明文** + 脱敏 `prefix`） |
 | POST | `/api/apikeys` | 必须 | 新建一把 UUID4 格式 MCP Key（表单 `name`），响应回明文 |
 | POST | `/api/apikeys/delete` | 必须 | 删除自己的某把 MCP Key（表单 `id`） |
 | POST | `/api/password` | 必须 | 修改密码，成功后当前会话全部失效 |
@@ -228,17 +228,17 @@ curl -s -X POST http://127.0.0.1:8089/mcp \
 
 **GET `/api/me`** → `{"ok":true,"user":{"id":..,"username":..,"display_name":..,"created_at":..}}`
 
-**GET `/api/tokens`** → Key 列表（只含前缀与创建时间）。
+**GET `/api/tokens`** / **POST `/api/tokens/reset`** → **已下线（410）**
 
-```json
-{"ok": true, "tokens": [{"id": 1, "prefix": "a1b2c3d4", "created_at": "..."}],
- "one_time_plaintext": null}
-```
-
-> 列表为空时（例如刚注册的用户）会自动签发一把，并把明文放在 `one_time_plaintext`
-> 随这次响应一并返回 —— 明文只出现这一次，后续访问该字段恒为 `null`。
-
-**POST `/api/tokens/reset`** → `{"ok":true,"token":"<明文>"}`，旧 Key 立即失效。
+> 0.8.7 起本地 `api_tokens` 表与 `mcp_apikeys` 表均已下线，全站唯一凭据是主站的
+> `shoppinglog.mcp_apikeys`，购物记录与水电费**共用同一把 Key**。
+> 这两个旧端点为兼容老客户端保留，固定返回：
+>
+> ```json
+> {"ok": false, "error": "该接口已下线：全站统一使用 MCP API Key，请改用 /api/apikeys"}
+> ```
+>
+> 管理 Key 请用 `GET/POST /api/apikeys` 与 `POST /api/apikeys/delete`（代理到主站）。
 
 **POST `/api/password`**（表单 `old` / `new`）→ 成功后当前会话与 API Key 全部失效，并清除 Cookie。
 

@@ -1595,6 +1595,13 @@ function submitItem(){
 }
 
 function openSettings(){
+  /* 0.8.7：设置已收敛到全站唯一页面 /settings.html（账号 / MCP Key / 改密码 /
+     水电费家庭共享同一页）。本页原 #settingsModal 弹窗自此不再可达；弹窗 HTML 与
+     内部绑定暂时保留，避免在 22 万字符的单文件里做大范围删改引入回归，
+     下次整体整理 index.html 时可一并移除。任何历史调用点都统一跳过去。 */
+  location.href = "/settings.html";
+  return;
+  // eslint-disable-next-line no-unreachable
   const m=document.getElementById("settingsModal");
   ["tokenMsg","pwdMsg","userMsg"].forEach(id=>{const e=document.getElementById(id); if(e) e.textContent="";});
   api("/me").then(me=>{
