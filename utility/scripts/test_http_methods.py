@@ -182,6 +182,36 @@ def main():
         else:
             probe_methods("shopping", sbase, "/api/me")
             probe_methods("shopping", sbase, "/")
+        # ---------------- 启动韧性：数据库不可达时应退避等待，而不是抢跑崩掉 ----------------
+        # 现场：2026-12-31 13:46 系统升级重启，mysqld 比 supervisord 晚起十几秒，
+        # 主站连续失败撞满 startretries 进入 supervisor FATAL（FATAL 后不再自动拉起），
+        # 8787 长时间无监听，用户侧就是成片 502。
+        print("\n[startup] 数据库不可达时的退避等待")
+        dbfail = tmp / "dbfail"
+        dbfail.mkdir(parents=True, exist_ok=True)
+        (dbfail / "config.local.json").write_text(json.dumps({
+            "db": {"engine": "mysql", "host": "127.0.0.1", "port": 1,
+                   "user": "u", "password": "p", "database": "d", "charset": "utf8mb4"}
+        }), encoding="utf-8")
+        p2 = subprocess.Popen(
+            [PY, "server.py", "--port", str(free_port())], cwd=str(SCRIPTS),
+            env={**os.environ, "SHOPLOG_ROOT": str(dbfail)},
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        time.sleep(7)
+        still_alive = p2.poll() is None
+        p2.terminate()
+        try:
+            out2 = p2.stdout.read() or ""
+        except Exception:
+            out2 = ""
+        try:
+            p2.wait(timeout=10)
+        except Exception:
+            p2.kill()
+        check("DB 不可达时进程不退出（在等待而不是抢跑崩掉）", still_alive,
+              "进程已提前退出")
+        check("启动日志明确提示数据库未就绪", "数据库未就绪" in out2, out2[:200])
+
     finally:
         for p in procs:
             try:

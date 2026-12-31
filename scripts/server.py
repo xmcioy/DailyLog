@@ -44,6 +44,7 @@ import secrets
 import uuid
 import subprocess
 import sys
+import time
 import tempfile
 import urllib.parse
 import urllib.request
@@ -2997,10 +2998,42 @@ def delete_mcp_key(user_id, key_id):
     return True, "已删除"
 
 
+def wait_for_db(max_wait=90, interval=3):
+    """启动阶段等待数据库就绪（0.8.5）。
+
+    踩坑：2026-12-31 13:46 系统升级重启，mysqld 比 supervisord 晚十几秒起来，
+    主站在此期间连续 `Can't connect to MySQL server ... Connection refused`
+    直接退出，撞满 startretries=3 进入 supervisor 的 FATAL 状态。
+    **FATAL 之后 supervisor 不再自动拉起**，8787 持续无监听，用户侧看到的就是
+    成片的 502（nginx 报 connect() failed）。
+
+    开机顺序与依赖慢启动是常态，启动阶段做有限退避等待，超时才退出交给
+    supervisor 重试——这样「数据库比应用晚起」不再是致命故障。
+    """
+    deadline = time.time() + max_wait
+    attempt = 0
+    while True:
+        attempt += 1
+        try:
+            conn = db.connect()
+            conn.close()
+            if attempt > 1:
+                print(f"[startup] 数据库已就绪（第 {attempt} 次尝试，等约 "
+                      f"{attempt * interval}s）", flush=True)
+            return
+        except Exception as e:
+            if time.time() >= deadline:
+                raise
+            print(f"[startup] 数据库未就绪（第 {attempt} 次）：{e}；{interval}s 后重试",
+                  file=sys.stderr, flush=True)
+            time.sleep(interval)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=8787)
     args = ap.parse_args()
+    wait_for_db()
     created = ensure_schema()
     if created:
         name, pw = created

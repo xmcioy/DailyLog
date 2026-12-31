@@ -87,6 +87,31 @@ def get_conn():
 
 # ---------------- 建表（auth 相关，按后端方言） ----------------
 
+def wait_for_db(max_wait=90, interval=3):
+    """启动阶段等待数据库就绪（0.8.5，与主站同策略）。
+
+    系统重启时 mysqld 常比 supervisord 晚起，服务抢跑会直接退出；错满启动重试
+    次数后 supervisor 进入 FATAL 就不再自动拉起，端口长期无监听 → 用户侧 502。
+    """
+    deadline = time.time() + max_wait
+    attempt = 0
+    while True:
+        attempt += 1
+        try:
+            conn = db_backend.get_conn()
+            conn.close()
+            if attempt > 1:
+                print(f"[startup] 数据库已就绪（第 {attempt} 次尝试，等约 "
+                      f"{attempt * interval}s）", flush=True)
+            return
+        except Exception as e:
+            if time.time() >= deadline:
+                raise
+            print(f"[startup] 数据库未就绪（第 {attempt} 次）：{e}；{interval}s 后重试",
+                  file=sys.stderr, flush=True)
+            time.sleep(interval)
+
+
 def ensure_auth_tables():
     """确保 api_tokens / user_settings / mcp_apikeys / unified_users 存在（启动时调用）
 
@@ -1322,6 +1347,7 @@ class UtilityHTTPServer(ThreadingHTTPServer):
 
 if __name__ == "__main__":
     Path(DB_PATH).parent.mkdir(parents=True, exist_ok=True)
+    wait_for_db()
     ensure_auth_tables()
     # 端口可用 UL_AUTH_PORT 覆盖（跨平台部署常见：Windows/服务器上 8099 可能被占用）
     port = int(os.environ.get("UL_AUTH_PORT") or 8099)

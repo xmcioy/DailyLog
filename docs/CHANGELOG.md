@@ -5,6 +5,68 @@
 
 ---
 
+## 0.8.6（2026-12-31）
+
+**修主站启动竞态：数据库比应用晚起会一路撞进 supervisor FATAL，造成成片 502**
+
+本节同时**补正 0.8.5 对 502 的判断**。0.8.5 当时只看到 `upstream prematurely closed`
+（`/utility/data.js` 崩溃），据此认为 502 已随 DictCursor 修复消失。修完之后现场又出现
+502，继续抓日志才拿到完整答案——502 有两个独立来源：
+
+| 来源 | 现象 | 归属 |
+|---|---|---|
+| `/utility/data.js` 因元组游标抛 `TypeError`，未写响应即断连 | nginx 记 `upstream prematurely closed`，159 次 | **水电费侧**，0.8.4 的 DictCursor 修复解决 |
+| **主站进程根本没起来**（8787 无监听） | nginx 记 `connect() failed (Connection refused)` | **主站侧**，本节修复 |
+
+### 现场
+
+2026-12-31 13:46 系统升级重启（macOS 27.3 → 27.3.1），时间线由三个日志交叉得到：
+
+```
+13:46:22  mysqld 启动（ps lstart 确认）        ← MySQL 起得慢
+13:46:22  supervisord 解析 shoppinglog.ini
+13:46:23  spawn shoppinglog → Connection refused
+13:46:28  spawn → Connection refused
+13:46:32  spawn → Connection refused
+13:46:38  spawn → Connection refused
+13:46:40  gave up: shoppinglog entered FATAL
+```
+
+`startretries=3`（水电费是 20，所以它活下来了）。**进入 FATAL 后 supervisor 不再自动拉起**，
+8787 从此无监听，直到人工 `start`。这期间访问就是成片 502。
+
+根因不是 MySQL 坏了，而是**启动顺序竞态**：数据库比应用晚起十几秒是开机常态，
+但服务把它当成致命错误，抢跑 3 次就放弃。
+
+### 修复
+
+两个服务入口都加 `wait_for_db()`：启动阶段对数据库做**有限退避等待**
+（默认 90 秒上限、3 秒间隔），连上就继续，超时才退出交给 supervisor 重试。
+「数据库比应用晚起」从此不再是致命故障。
+
+实测（隔离目录、指向必然连不上的 MySQL 端口）：
+
+```
+[startup] 数据库未就绪（第 1 次）：(2003, "Can't connect to MySQL server ...")；3s 后重试
+[startup] 数据库未就绪（第 2 次）：...；3s 后重试
+[startup] 数据库未就绪（第 3 次）：...；3s 后重试
+```
+
+进程持续存活，不再抢跑退出。该行为已加入回归测试。
+
+### 现场恢复
+
+`supervisorctl start shoppinglog` 后 8787 立即 200，`/api/version` 恢复。
+
+### 仍待确认
+
+- `shoppinglog` 的 `startretries=3` 与水电费的 `20` 不一致，属于配置层面的第二道防线，
+  即使有 `wait_for_db` 也建议拉齐（改 supervisor 配置需确认）。
+- `nginx.conf` 里 `error_log` 写了三条（同一文件不同 level），每条错误重复记录 6 倍，
+  error.log 已 11 MB，排查噪声很大；清理需 reload 全局 nginx（影响所有站点）。
+
+---
+
 ## 0.8.5（2026-12-31）
 
 **修登录 / 注册页布局错位；复盘「莫名其妙 502」的根因**
