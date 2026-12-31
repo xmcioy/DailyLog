@@ -106,6 +106,27 @@ def send_empty(handler, status, extra_headers=None, cache_control=None):
                extra_headers=extra_headers, cache_control=cache_control)
 
 
+# --------------------------------------------------------------------------
+# 方法级响应（OPTIONS / 405）—— 两个子系统的 Handler 共用
+# --------------------------------------------------------------------------
+# 0.8.2 修：两侧 Handler 长期只实现了 GET/HEAD/POST，
+# ``BaseHTTPRequestHandler`` 对未实现的方法（OPTIONS / PUT / DELETE /
+# PATCH / TRACE）会直接回 ``501 Not Implemented``。CDN 预取、浏览器
+# 预连接、监控探活都会发 OPTIONS，用户侧表现为「点页面莫名其妙 501」。
+# 本站同源、无跨域需求，因此 OPTIONS 只回允许的方法，不带 CORS 头。
+ALLOWED_METHODS = "GET, HEAD, POST, OPTIONS"
+
+
+def send_options(handler):
+    """OPTIONS → 204 + Allow（不鉴权：预检请求通常不带 Cookie）。"""
+    send_empty(handler, 204, extra_headers={"Allow": ALLOWED_METHODS})
+
+
+def send_method_not_allowed(handler):
+    """其余未支持的方法 → 405 + Allow（语义正确，不再落到框架的 501）。"""
+    send_empty(handler, 405, extra_headers={"Allow": ALLOWED_METHODS})
+
+
 def send_redirect(handler, location, extra_headers=None, status=302,
                   cache_control=None):
     """重定向：**必须显式 ``Content-Length: 0``**。

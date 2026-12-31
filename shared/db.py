@@ -281,7 +281,15 @@ class Conn:
         self._wrap = row_mode != "raw"
         if self.backend == "mysql":
             import pymysql
-            self._conn = pymysql.connect(**(mysql_kwargs or {}))
+            kw = dict(mysql_kwargs or {})
+            # 行对象契约（见模块头）：raw 模式下业务代码直接 ``row['col']`` /
+            # ``list(row.values())[0]``，所以 MySQL 连接必须是 DictCursor。
+            # 0.8.0 抽公共层时漏设了这个参数，连接退化成元组游标，
+            # 生产表现是 ``TypeError: tuple indices must be integers``，
+            # 接口 500、页面明细全空。SQLite 侧因 row_factory=sqlite3.Row
+            # 天然支持列名，单测覆盖不到，属重构回归。
+            kw.setdefault("cursorclass", pymysql.cursors.DictCursor)
+            self._conn = pymysql.connect(**kw)
         else:
             db = str(sqlite_path or "shopping.db")
             Path(db).parent.mkdir(parents=True, exist_ok=True)
@@ -324,7 +332,8 @@ class Conn:
                 "WHERE table_schema = DATABASE() AND table_name = %s AND index_name = %s",
                 (table, idx_name),
             )
-            exists = (cur.fetchone() or (0,))[0] > 0
+            # 游标可能是 DictCursor（dict）也可能是元组，取首列用 _first_value 兼容
+            exists = (_first_value(cur.fetchone()) or 0) > 0
             cur.close()
             if exists:
                 return Cursor(_NoopCursor()) if self._wrap else _NoopCursor()

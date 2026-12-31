@@ -119,11 +119,81 @@ def t_backend_priority():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def t_mysql_row_mode():
+    """0.8.2 回归：MySQL 连接必须带 DictCursor（行对象契约）。
+
+    0.8.0 把水电费私有的 db 层抽成 ``shared.db`` 时漏传了
+    ``cursorclass=pymysql.cursors.DictCursor``，MySQL 下连接退化成元组游标，
+    业务层 ``row['col']`` / ``list(row.values())[0]`` 直接抛
+    ``TypeError: tuple indices must be integers``——
+    表现为接口 500、账单明细全空（用户侧「历史数据没了」）。
+    SQLite 侧因 ``row_factory=sqlite3.Row`` 天然支持列名访问，单测覆盖不到，
+    所以这里用替身连接直接断言传给 pymysql 的建连参数。
+    """
+    print("4. MySQL 行对象契约（raw / wrap）")
+    try:
+        import pymysql
+        import shared.db as shared_db
+    except Exception as e:                        # 缺依赖就跳过，不误报失败
+        check("pymysql / shared.db 可用（否则跳过）", False, str(e))
+        return
+
+    captured = {}
+
+    class _FakeCur:
+        description = [("id",)]
+
+        def fetchone(self):
+            return None
+
+        def fetchall(self):
+            return []
+
+        def close(self):
+            pass
+
+    class _FakeConn:
+        def cursor(self, *a, **kw):
+            return _FakeCur()
+
+        def commit(self):
+            pass
+
+        def close(self):
+            pass
+
+    real_connect = pymysql.connect
+
+    def fake_connect(**kw):
+        captured.clear()
+        captured.update(kw)
+        return _FakeConn()
+
+    pymysql.connect = fake_connect
+    try:
+        shared_db.Conn("mysql", mysql_kwargs={"host": "h"}, row_mode="raw")
+        check("raw 模式（水电费业务层）注入 DictCursor",
+              captured.get("cursorclass") is pymysql.cursors.DictCursor,
+              repr(captured.get("cursorclass")))
+        shared_db.Conn("mysql", mysql_kwargs={"host": "h"}, row_mode="wrap")
+        check("wrap 模式（主站）注入 DictCursor",
+              captured.get("cursorclass") is pymysql.cursors.DictCursor,
+              repr(captured.get("cursorclass")))
+        shared_db.Conn("mysql", mysql_kwargs={"host": "h",
+                                              "cursorclass": pymysql.cursors.Cursor})
+        check("调用方显式指定的 cursorclass 不被覆盖",
+              captured.get("cursorclass") is pymysql.cursors.Cursor,
+              repr(captured.get("cursorclass")))
+    finally:
+        pymysql.connect = real_connect
+
+
 if __name__ == "__main__":
     print("[test_db_backend] backend=%s" % db_backend.get_backend())
     t_dialect()
     t_upsert()
     t_backend_priority()
+    t_mysql_row_mode()
     failed = [r for r in RESULTS if not r[1]]
     print("\n[test_db_backend] 通过 %d / %d" % (len(RESULTS) - len(failed), len(RESULTS)))
     if failed:

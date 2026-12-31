@@ -1349,6 +1349,24 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self._send(404, {"ok": False, "error": "not found"})
 
+    # ---------------- 方法级收口（0.8.2） ----------------
+    # 此前只实现 GET/HEAD/POST，其余方法落到 BaseHTTPRequestHandler 默认实现
+    # 直接回 501；CDN 预取与浏览器预连接会发 OPTIONS，用户侧表现为页面莫名 501。
+    def do_OPTIONS(self):
+        http_util.send_options(self)
+
+    def do_PUT(self):
+        http_util.send_method_not_allowed(self)
+
+    def do_DELETE(self):
+        http_util.send_method_not_allowed(self)
+
+    def do_PATCH(self):
+        http_util.send_method_not_allowed(self)
+
+    def do_TRACE(self):
+        http_util.send_method_not_allowed(self)
+
     # ---------------- HEAD ----------------
     def do_HEAD(self):
         """HEAD 与 GET 同一套路由，只是不写响应体（0.8.0 修：此前直接 501）。

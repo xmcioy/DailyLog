@@ -1228,6 +1228,24 @@ class Handler(BaseHTTPRequestHandler):
 
         self._json_err("未知接口", 404)
 
+    # ---------------- 方法级收口（0.8.2） ----------------
+    # 此前只实现 GET/HEAD/POST，其余方法落到 BaseHTTPRequestHandler 默认实现
+    # 直接回 501；CDN 预取与浏览器预连接会发 OPTIONS，用户侧表现为页面莫名 501。
+    def do_OPTIONS(self):
+        shared_http.send_options(self)
+
+    def do_PUT(self):
+        shared_http.send_method_not_allowed(self)
+
+    def do_DELETE(self):
+        shared_http.send_method_not_allowed(self)
+
+    def do_PATCH(self):
+        shared_http.send_method_not_allowed(self)
+
+    def do_TRACE(self):
+        shared_http.send_method_not_allowed(self)
+
     def do_HEAD(self):
         """HEAD 与 GET 同路由，只是不写响应体。
 

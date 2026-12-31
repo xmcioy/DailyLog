@@ -2319,7 +2319,8 @@ def run_utility_suite(verbose):
     """水电费侧单测：账单解析 + 数据库后端（两个既有测试文件，不重复维护）。"""
     ok_all, notes, tp, tf = True, [], 0, 0
     for label, name in (("utility/test_bill_parser", "test_bill_parser.py"),
-                        ("utility/test_db_backend", "test_db_backend.py")):
+                        ("utility/test_db_backend", "test_db_backend.py"),
+                        ("utility/test_http_methods", "test_http_methods.py")):
         ok, got, nfail, note = _run_subprocess(
             label, [PY, str(ROOT / "utility" / "scripts" / name)], ROOT, verbose)
         ok_all = ok_all and ok

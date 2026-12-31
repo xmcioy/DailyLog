@@ -5,6 +5,66 @@
 
 ---
 
+## 0.8.3（2026-12-31）
+
+**修两个线上故障：MySQL 下水电费历史数据全空、点水电费莫名 501**
+
+### 一、MySQL 行对象退化成元组 → 账单明细全空（重构回归）
+
+0.8.0 把水电费私有的 `db_backend.py` 抽成公共层 `shared/db.py` 时，MySQL 分支漏传了
+`cursorclass=pymysql.cursors.DictCursor`：
+
+```python
+# 0.8.0 之前 db_backend.py:166（正确）
+pymysql.connect(..., cursorclass=pymysql.cursors.DictCursor)
+
+# 0.8.0 之后 shared/db.py（漏了）
+self._conn = pymysql.connect(**(mysql_kwargs or {}))
+```
+
+`db_backend.get_conn()` 走的是 `row_mode="raw"`（直接用驱动原生行，注释里写的就是
+"`sqlite3.Row` / pymysql `DictCursor`，均支持 `row['col']`"）。连接没有 DictCursor，
+raw 模式就把元组游标直接交给业务层，于是：
+
+- `user_id_by_name()` 第一行 `row["id"]` 抛 `TypeError: tuple indices must be integers`
+- `/data.js` 与账单接口 500，前端拿到空列表 → **用户侧表现是「水电气历史记录全没了」**
+- 同一原因还会打挂所有 `row["col"]` / `list(row.values())[0]` 写法
+
+**为什么单测没拦住**：SQLite 侧 `row_factory=sqlite3.Row` 天然支持列名访问，测试默认后端是 SQLite，
+MySQL 分支从未被覆盖。属典型「双后端只有一侧被测」的结构性盲区。
+
+修复：`shared/db.py` 建连时 `kw.setdefault("cursorclass", pymysql.cursors.DictCursor)`
+（调用方显式指定则不覆盖）；顺手把 `_execute_mysql` 里 `(cur.fetchone() or (0,))[0]`
+改成 `_first_value()`，dict / 元组游标都能取首列。
+
+数据本身没有丢：修复后 `dump_json('xmcioy')` 返回 37 条账单（水 8 / 电 20 / 气 9）、
+家庭「浦发虹湾」owner 可见，`uid=4` 与主站 `shoppinglog.users.id` 一致。
+
+### 二、未实现 HTTP 方法直接 501
+
+两侧 Handler 只实现了 `GET` / `HEAD` / `POST`，其余方法落到 `BaseHTTPRequestHandler`
+默认实现，直接回 `501 Not Implemented`。CDN 预取、浏览器预连接、监控探活都会发 `OPTIONS`，
+用户侧表现是「点水电费就 501」。0.8.0 只补了 `HEAD`，OPTIONS 等仍在漏。
+
+修复：`shared/http.py` 新增公共函数，两侧 Handler 统一收口——
+
+- `OPTIONS` → `204` + `Allow: GET, HEAD, POST, OPTIONS`（不鉴权，预检通常不带 Cookie）
+- `PUT` / `DELETE` / `PATCH` / `TRACE` → `405` + `Allow`（语义正确，不再是 501）
+
+本站同源、无跨域需求，因此不带 `Access-Control-Allow-*`。
+
+### 测试
+
+- 新增 `utility/scripts/test_http_methods.py`：起两个真实服务（独立临时目录 / SQLite，不碰生产库），
+  对 `/`、`/api/me` 做方法矩阵探测，断言 OPTIONS=204、PUT/DELETE/PATCH=405、任何方法都不是 501。
+  已注册进 `scripts/run_tests.py` 的 utility 套件。
+- `utility/scripts/test_db_backend.py` 增 `t_mysql_row_mode()`：用替身连接断言传给
+  `pymysql.connect` 的 `cursorclass` 必须是 DictCursor（raw / wrap 两种模式），
+  且调用方显式指定时不覆盖。
+- 全量：**217 通过 / 0 失败**（0.8.2 为 158，新增 59）。
+
+---
+
 ## 0.8.2（2026-12-31）
 
 **销毁旧独立仓库，supervisor 配置按 0.8.0 模板重新落地**
