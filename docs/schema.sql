@@ -21,6 +21,13 @@ CREATE INDEX IF NOT EXISTS idx_users_apikey ON user_users(apikey);
 CREATE INDEX IF NOT EXISTS idx_users_deleted ON user_users(deleted_at);
 
 -- 系统级设置（键值）
+-- 系统级设置（键值）：单库后归 auth 服务独占写入，业务进程只读。
+-- 放 user_ 前缀而不是 shop_ 前缀，是为了让「注册开关」不依赖业务库权限。
+CREATE TABLE IF NOT EXISTS user_system_settings (
+    skey  VARCHAR(64) PRIMARY KEY,
+    value TEXT
+);
+
 CREATE TABLE IF NOT EXISTS shop_settings (
     skey  VARCHAR(64) PRIMARY KEY,
     value TEXT

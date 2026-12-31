@@ -46,6 +46,7 @@ import subprocess
 import sys
 import time
 import tempfile
+import urllib.error
 import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -78,6 +79,33 @@ DB = ROOT / "data" / "shopping.db"
 # 会话常量统一来自 shared.auth（两个 Tab 共用一份登录态，不允许各写各的）
 COOKIE_NAME = auth.COOKIE_NAME
 COOKIE_MAX_AGE = auth.COOKIE_MAX_AGE
+
+# ---------------- 进程角色（DailyLog 单库多服务） ----------------
+# 同一份实现按角色启动不同进程，路由归属由 AUTH_EXACT_PATHS / AUTH_PREFIX_PATHS
+# 声明。新增业务（如 trip）只需再加一个角色 + 一组路径，用户体系不必改动。
+#   DAILYLOG_ROLE=auth  只服务用户体系端点（注册/登录/会话/API Key/用户管理/设置）
+#   DAILYLOG_ROLE=shop  业务端点；用户体系端点反向代理到 auth 进程
+# 角色取值：all（单进程，用户体系与业务都本地处理，开发/测试/单机默认）
+#           auth（只服务用户体系）、shop（业务，用户体系端点反代给 auth）
+ROLE = (os.environ.get("DAILYLOG_ROLE") or "all").strip().lower()
+if ROLE not in ("all", "auth", "shop"):
+    ROLE = "all"
+SERVICE_NAME = {"all": "dailylog", "auth": "dailylog-auth", "shop": "dailylog-shop"}[ROLE]
+AUTH_BASE = (os.environ.get("DAILYLOG_AUTH_BASE") or "http://127.0.0.1:8786").rstrip("/")
+# /api/health 与 /api/version 不代理：各进程自报，便于运维区分是哪个服务在跑。
+AUTH_EXACT_PATHS = frozenset({
+    "/api/me", "/api/auth-check", "/api/settings",
+    "/api/apikeys", "/api/apikeys/delete", "/api/users",
+    "/api/register", "/api/login", "/api/logout", "/api/password", "/api/token",
+    "/api/auth/users", "/api/auth/verify-password", "/api/auth/change-password",
+    "/api/auth/verify-apikey", "/api/auth/import-apikey",
+})
+AUTH_PREFIX_PATHS = ("/api/users/", "/api/internal/")
+
+
+def is_auth_path(path: str) -> bool:
+    """该路径是否归 auth 服务（用户体系）所有。"""
+    return path in AUTH_EXACT_PATHS or any(path.startswith(p) for p in AUTH_PREFIX_PATHS)
 TOKEN_BYTES = auth.TOKEN_BYTES
 
 # 公开广场允许暴露的字段白名单。
@@ -287,7 +315,10 @@ def ensure_schema():
     for _t, _cols in shop.EXT_SCHEMAS.items():
         _add_missing_columns(conn, shop.ext_table(_t), [(c, "TEXT") for c in _cols])
     conn.commit()
-    created = bootstrap_admin(conn)
+    # 首次部署引导只由 auth 角色做：多进程并发启动时都去建管理员会撞
+    # user_users.username 唯一约束（实测 shop 抢在 auth 后面进来直接崩）。
+    # 只有承担用户体系建表的角色（auth / 单进程 all）才能引导首个管理员。
+    created = bootstrap_admin(conn) if ROLE in ("auth", "all") else None
     conn.close()
     return created
 
@@ -371,12 +402,27 @@ def verify_password(password_hash: str, password: str) -> bool:
 
 
 def get_setting(conn, key, default=None):
-    r = conn.execute("SELECT value FROM shop_settings WHERE skey=?", (key,)).fetchone()
-    return r[0] if r else default
+    """系统级设置（如 allow_register）。
+
+    单库后归 user_ 前缀：写入方只有 auth 服务，shop / util 只读，
+    这样「注册开关」不必让业务进程持有 shop_settings 写权限。
+    旧库仍回退 shop_settings，迁移脚本会把值搬过来。
+    """
+    try:
+        r = conn.execute("SELECT value FROM user_system_settings WHERE skey=?", (key,)).fetchone()
+        if r is not None:
+            return r[0]
+    except Exception:
+        pass
+    try:
+        r = conn.execute("SELECT value FROM shop_settings WHERE skey=?", (key,)).fetchone()
+        return r[0] if r else default
+    except Exception:
+        return default
 
 
 def set_setting(conn, key, value):
-    conn.execute("INSERT INTO shop_settings (skey, value) VALUES (?,?) "
+    conn.execute("INSERT INTO user_system_settings (skey, value) VALUES (?,?) "
                  "ON CONFLICT(skey) DO UPDATE SET value=excluded.value", (key, value))
 
 
@@ -1319,13 +1365,72 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     # ---------------- GET ----------------
+    def _role_dispatch(self, method, path):
+        """按进程角色分流。返回 True 表示已处理。"""
+        authed = is_auth_path(path)
+        # 探活与版本号不属于用户体系：各角色进程自报，不代理。
+        if path in ("/api/health", "/api/version"):
+            return False
+        if ROLE == "all":
+            return False              # 单进程：用户体系与业务都本地处理
+        if ROLE == "auth":
+            if authed:
+                return False          # 本进程负责，走下面正常路由
+            if path.startswith("/api/"):
+                self._send(404, {"ok": False,
+                                 "error": "当前进程只提供用户体系接口"})
+                return True
+            return False
+        if authed:
+            return self._proxy_auth(method, path)
+        return False
+
+    def _proxy_auth(self, method, path):
+        """把用户体系端点反向代理给 auth 进程，前端路径与 Cookie 语义不变。"""
+        try:
+            _clen = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            _clen = 0
+        body = self.rfile.read(_clen) if _clen > 0 else None
+        qs = self.path.split("?", 1)
+        url = AUTH_BASE + path + (("?" + qs[1]) if len(qs) > 1 else "")
+        req = urllib.request.Request(url, data=body, method=method)
+        for h in ("Cookie", "Authorization", "Content-Type", "Accept"):
+            v = self.headers.get(h)
+            if v:
+                req.add_header(h, v)
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                status, headers, payload = r.status, r.headers, r.read()
+        except urllib.error.HTTPError as e:
+            status, headers, payload = e.code, e.headers, e.read()
+        except Exception as e:
+            return self._send(502, {"ok": False,
+                                    "error": f"认证服务不可用：{type(e).__name__}"})
+        cookies = headers.get_all("Set-Cookie") if hasattr(headers, "get_all") else None
+        if cookies is None:
+            one = headers.get("Set-Cookie")
+            cookies = [one] if one else []
+        self.send_response(status)
+        for c in cookies:
+            self.send_header("Set-Cookie", c)
+        self.send_header("Content-Type", headers.get("Content-Type") or "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        if method != "HEAD":
+            self.wfile.write(payload)
+        return True
+
     def do_GET(self):
         path = self.path.split("?", 1)[0]
+        if self._role_dispatch("GET", path):
+            return
         if path == "/api/health":
-            self._send(200, {"ok": True, "service": "shoppinglog-api", "version": version_info.get_version()})
+            self._send(200, {"ok": True, "service": SERVICE_NAME, "version": version_info.get_version()})
         elif path == "/api/version":
             # 免鉴权版本号（nginx 里单独放行）：网页右下角徽标用它判断线上跑到哪了
-            self._send(200, {"ok": True, "service": "shoppinglog-api", "version": version_info.get_version()})
+            self._send(200, {"ok": True, "service": SERVICE_NAME, "version": version_info.get_version()})
         elif path == "/api/auth-check":
             user = get_user(self)
             self._send(200, {"ok": True, "user": user["username"]}) if user else self._send(401, {"ok": False})
@@ -1659,6 +1764,8 @@ class Handler(BaseHTTPRequestHandler):
                              "图片太大（%.1fMB），请压缩后再上传" % (_clen / 1048576.0)})
             return
         path = self.path.split("?", 1)[0]
+        if self._role_dispatch("POST", path):
+            return
         if path == "/api/register":
             self._handle_register()
         elif path == "/api/login":
@@ -3032,10 +3139,14 @@ def wait_for_db(max_wait=90, interval=3):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--port", type=int, default=8787)
+    ap.add_argument("--port", type=int, default=(8786 if ROLE == "auth" else 8787))
     args = ap.parse_args()
     wait_for_db()
-    created = ensure_schema()
+    # 运行时进程默认不跑 DDL：建表/补列由 scripts/dailylog_migrate.py 用管理凭据
+    # 执行，业务账号只做 DML，最小权限才真正落地。
+    created = None
+    if not (os.environ.get("DAILYLOG_SKIP_SCHEMA") or "").strip():
+        created = ensure_schema()
     if created:
         name, pw = created
         bar = "=" * 62
@@ -3046,7 +3157,7 @@ def main():
         print("  以上信息同时写入 data/INITIAL_ADMIN.txt（权限 0600）", file=sys.stderr)
         print("  登录后请立刻修改密码，并删除该文件。", file=sys.stderr)
         print(bar, file=sys.stderr)
-    print(f"shoppinglog-api v{version_info.get_version()} listening on 127.0.0.1:{args.port}", flush=True)
+    print(f"dailylog-{ROLE} v{version_info.get_version()} listening on 127.0.0.1:{args.port}", flush=True)
     ThreadingHTTPServer(("127.0.0.1", args.port), Handler).serve_forever()
 
 
