@@ -30,10 +30,13 @@
 ### 二、`site/index.html` 的 `#settingsModal` 死代码彻底移除
 
 0.8.7 把设置收敛到全站唯一 `/settings.html` 之后，`index.html` 里的弹窗只是"不再可达"，
-HTML、CSS 与整套专属脚本一直留着。本次清理 328 行：
+HTML、CSS 与整套专属脚本一直留着。本次清理 355 行（HTML / JS 328 行 + CSS 27 行）：
 
 - HTML：`#settingsModal` 整块（账号 / MCP Key / 改密码 / 用户管理四个区）；
-- CSS：`#itemModal,#settingsModal` 合并选择器里脱掉 `#settingsModal`；
+- CSS：`#itemModal,#settingsModal` 合并选择器里脱掉 `#settingsModal`，另删掉已无任何元素
+  使用的弹窗样式类 `.st-msg` / `.tok-label` / `.token-box` / `.st-sec` / `.st-hint` /
+  `.modal-card.wide` / `.user-list` / `.u-row` / `.badge` / `.pub-pager` / `.st-check`
+  （`.btn-row`、`.modal-card`、`.modal-head`、`.modal-body` 仍被新增/编辑弹窗使用，保留）；
 - JS：`openSettings()` 里 `return` 之后的不可达分支、`NEW_KEY` / `escAttr` / `loadKeys` /
   `addKey` / `deleteKey` / `copyText` / `copyToken` / `savePassword` / `switchUserTab` /
   `loadUsers` / `userAction` 等弹窗专属函数，以及 `settingsClose` / `tokenCopyBtn` /
