@@ -18,7 +18,7 @@
 用法（供 MCP 客户端本地 stdio 配置）：
   {
     "mcpServers": {
-      "utilitylog": {
+      "dailylog-util": {
         "command": "python3",
         "args": ["/path/to/scripts/mcp_server.py"],
         "env": {"UL_APP_DIR": "/path/to/runtime", "UL_USER": "your-username"}
@@ -29,7 +29,7 @@
 HTTP 远程配置（同一份工具，走 nginx :8089 → auth_server /mcp）：
   {
     "mcpServers": {
-      "utilitylog": {
+      "dailylog-util": {
         "url": "https://<your-domain>/mcp",
         "headers": {"Authorization": "Bearer <API Key>"}
       }
@@ -58,7 +58,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))  # 仓库
 import utility as U  # noqa: E402
 import shared.mcp_core as mcp_core  # noqa: E402  0.8.0 公共层：JSON-RPC 协议实现
 
-SERVER_NAME = "utilitylog"
+SERVER_NAME = "dailylog-util"
 
 
 def _project_version():
@@ -680,7 +680,7 @@ def main():
     _PROTOCOL_OUT = sys.stdout
     sys.stdout = sys.stderr
 
-    print(f"[utilitylog-mcp] started, backend={U.db_backend.get_backend()}, "
+    print(f"[dailylog-util-mcp] started, backend={U.db_backend.get_backend()}, "
           f"app_dir={U.db_backend.resolve_app_dir()}", file=sys.stderr, flush=True)
     for line in sys.stdin:
         line = line.strip()

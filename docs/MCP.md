@@ -71,12 +71,12 @@ stdio 与 HTTP 两种接法都支持。HTTP 只需换 base URL，其余一致。
 ```json
 {
   "mcpServers": {
-    "shoppinglog": {
+    "dailylog-shop": {
       "type": "http",
       "url": "https://<你的域名>/api/mcp",
       "headers": { "Authorization": "Bearer <apikey>" }
     },
-    "utilitylog": {
+    "dailylog-util": {
       "type": "http",
       "url": "https://<你的域名>/utility/api/mcp",
       "headers": { "Authorization": "Bearer <apikey>" }

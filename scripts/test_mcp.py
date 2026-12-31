@@ -158,7 +158,7 @@ def main():
         print("【1】握手与工具清单")
         init = cli.rpc("initialize", {"protocolVersion": "2024-11-05", "capabilities": {},
                                       "clientInfo": {"name": "test", "version": "1"}})
-        check("initialize 返回 serverInfo", init["result"]["serverInfo"]["name"] == "shoppinglog")
+        check("initialize 返回 serverInfo", init["result"]["serverInfo"]["name"] == "dailylog-shop")
         cli.rpc("notifications/initialized", notify=True)
         tools = [t["name"] for t in cli.rpc("tools/list")["result"]["tools"]]
         check("工具清单非空", len(tools) >= 9, str(tools))
@@ -249,7 +249,7 @@ def main():
         c, d = http_mcp({"jsonrpc": "2.0", "id": 1, "method": "initialize",
                          "params": {"protocolVersion": "2024-11-05",
                                     "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}})
-        check("initialize 走 HTTP", c == 200 and d["result"]["serverInfo"]["name"] == "shoppinglog")
+        check("initialize 走 HTTP", c == 200 and d["result"]["serverInfo"]["name"] == "dailylog-shop")
 
         c, d = http_mcp({"jsonrpc": "2.0", "method": "notifications/initialized"})
         check("通知返回 202", c == 202, str(c))

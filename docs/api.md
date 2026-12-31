@@ -218,7 +218,7 @@ MCP（Model Context Protocol）端点，JSON-RPC 2.0。**MCP 就跑在这个服�
 POST /api/mcp
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"x","version":"1"}}}
 
-200 {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"shoppinglog","version":"0.5.3"}}}
+200 {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"dailylog-shop","version":"0.8.19"}}}
 ```
 
 - 支持方法：`initialize` / `ping` / `tools/list` / `tools/call` / `resources/list` / `prompts/list`

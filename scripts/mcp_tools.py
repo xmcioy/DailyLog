@@ -26,7 +26,7 @@ import version as version_info  # 版本号唯一来源：仓库根 VERSION 文�
 import shared.mcp_core as mcp_core  # 0.8.0 公共层：JSON-RPC 协议实现
 
 PROTOCOL_VERSION = "2024-11-05"
-SERVER_NAME = "shoppinglog"
+SERVER_NAME = "dailylog-shop"
 
 # 分类枚举：与前端 site/index.html 的 CATEGORIES 下拉、shop.DEFAULT_CATEGORIES 严格一致。
 # 为什么 category 必填：留空/未命中时前端用 `category||"其他"` 兜底渲染，
