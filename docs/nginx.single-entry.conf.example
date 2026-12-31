@@ -6,7 +6,7 @@
 #   /utility/  → 水电费（整体反代 8099，保留 UtilityLog 自己的 Cookie 鉴权网关）
 #
 # 使用方法（务必先落地到临时目录 diff，确认后再由人工替换生效配置）：
-#   1) 复制本文件，把 <SITE_ROOT> 换成本机仓库绝对路径（默认 $HOME/project/ShoppingLog）
+#   1) 复制本文件，把 <SITE_ROOT> 换成本机仓库绝对路径（默认 $HOME/project/DailyLog）
 #   2) 放到 nginx 的 servers/ 或 sites-enabled/ 目录（自行决定，本仓库不写入生效配置）
 #   3) nginx -t 通过后再 reload —— 只做人工确认后执行
 #

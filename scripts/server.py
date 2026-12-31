@@ -422,7 +422,19 @@ def get_setting(conn, key, default=None):
 
 
 def set_setting(conn, key, value):
-    conn.execute("INSERT INTO user_system_settings (skey, value) VALUES (?,?) "
+    """写系统级设置。
+
+    正常写 ``user_system_settings``（auth 独占写的用户域表）。该表需要管理凭据
+    建出来（``scripts/dailylog_migrate.py``），业务账号没有 DDL 权限；因此在表
+    尚未建好时回退到历史表 ``shop_settings``，保证设置页在切换窗口内不报错。
+    """
+    try:
+        conn.execute("INSERT INTO user_system_settings (skey, value) VALUES (?,?) "
+                     "ON CONFLICT(skey) DO UPDATE SET value=excluded.value", (key, value))
+        return
+    except Exception:
+        pass
+    conn.execute("INSERT INTO shop_settings (skey, value) VALUES (?,?) "
                  "ON CONFLICT(skey) DO UPDATE SET value=excluded.value", (key, value))
 
 

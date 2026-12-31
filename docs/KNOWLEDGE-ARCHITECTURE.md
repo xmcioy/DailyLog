@@ -121,7 +121,7 @@ health_score.score_food(): 纯规则算 0-100 分
 
 ### 3.6 部署分离模型
 
-- 源码：`$HOME/project/ShoppingLog`（git 仓库，只放代码文档）
+- 源码：`$HOME/project/DailyLog`（git 仓库，只放代码文档）
 - 运行数据：`$HOME/myapp/shoppinglog`（config / data / images / exports / logs，升级不触碰）
 - 环境变量 `SHOPLOG_ROOT` 指向运行目录；`SHOPLOG_APP` 指向 OCR 二进制目录
 - `site/images` 是指向 `$APP/images` 的软链，不提交

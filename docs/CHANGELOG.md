@@ -624,7 +624,7 @@ python3 utility/scripts/migrate_unified_users.py             # 先备份再迁�
   `/api/` → 8787；`location = /uni-nav.js` 放行；旧域名 `swutil.mhyper.online` 对 `/utility/` 原样 301、
   其余 301 到 `swthing.mhyper.online/utility$request_uri`。
 - 新增 `docs/supervisor.utilitylog.ini.example`：`UL_PUBLIC_PREFIX=/utility`、
-  `UL_SHOPLOG_AUTH_BASE=http://127.0.0.1:8787`，源码指向 `$HOME/project/ShoppingLog/utility`，运行目录仍独立。
+  `UL_SHOPLOG_AUTH_BASE=http://127.0.0.1:8787`，源码指向 `$HOME/project/DailyLog/utility`，运行目录仍独立。
 - `docs/supervisor.shoppinglog.ini.example` 补注：主站是唯一认证源，主站停掉会影响水电费的登录校验。
 - `utility/scripts/deploy.sh` 支持 monorepo 路径：新增 `UL_MONOREPO_DIR`，`UL_REPO_DIR` 回退；
   `write_auth_config()` 幂等写 `$APP_DIR/auth_config.json`（不覆盖用户手填的键）；

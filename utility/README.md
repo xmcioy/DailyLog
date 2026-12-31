@@ -64,7 +64,7 @@ runtime directory** (gitignored), so upgrades never touch your bills:
 
 | Path | Contents |
 |---|---|
-| `~/project/ShoppingLog/utility` (monorepo subdir) | code, templates, docs |
+| `~/project/DailyLog/utility` (monorepo subdir) | code, templates, docs |
 | `~/myapp/utilitylog` (runtime) | `data/utility.db`, `db_config.json`, `auth_config.json`, `.auth_tokens.json`, `images/`, `*.log` |
 
 Runtime dir resolution: `UL_APP_DIR` > `UL_ROOT` > repo root. Backend selection:

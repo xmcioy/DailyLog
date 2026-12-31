@@ -1,7 +1,7 @@
 #!/bin/bash
 # =============================================================================
 # ShoppingLog 本地启动脚本（运行数据与源码分离）
-#   源码: $HOME/project/ShoppingLog ；运行数据: $HOME/myapp/shoppinglog
+#   源码: $HOME/project/DailyLog ；运行数据: $HOME/myapp/shoppinglog
 #   日常升级推荐直接用: bash scripts/deploy.sh
 # =============================================================================
 set -euo pipefail
@@ -15,7 +15,7 @@ if [ "${SHOPLOG_FORCE_RUN:-0}" != "1" ] && [ -d "$SUP_DIR" ] && grep -rqs "progr
   exit 1
 fi
 
-SRC="${SHOPLOG_SRC:-$HOME/project/ShoppingLog}"
+SRC="${SHOPLOG_SRC:-$HOME/project/DailyLog}"
 APP="${SHOPLOG_APP:-$HOME/myapp/shoppinglog}"
 PORT="${SHOPLOG_PORT:-8787}"
 # MySQL 模式必须用装了 pymysql 的解释器；PATH 上的 python3 未必有

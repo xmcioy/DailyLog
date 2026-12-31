@@ -360,7 +360,13 @@ class Conn:
 
         sql2, params2 = translate_mysql(sql, params)
         cur = self._conn.cursor()
-        cur.execute(sql2, params2)
+        # 空参数必须传 None：pymysql 收到 () / [] 仍会做 % 格式化，
+        # 而 schema/mysql 里 DATE_FORMAT('%Y-%m') 这类字面量会直接报
+        # "not enough arguments for format string"。
+        if params2 is None or len(params2) == 0:
+            cur.execute(sql2)
+        else:
+            cur.execute(sql2, params2)
         return Cursor(cur) if self._wrap else cur
 
     def executescript(self, sql):

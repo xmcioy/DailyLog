@@ -15,7 +15,7 @@ launchd 跑的是运行目录 `~/myapp/utilitylog` 的副本，**不是**源码�
 改完源码不同步 = 没改；同步了但不验证 = 可能发布了坏程序。
 
 ```bash
-cd "$HOME/project/ShoppingLog/utility"
+cd "$HOME/project/DailyLog/utility"
 bash scripts/deploy.sh upgrade
 ```
 
@@ -54,7 +54,7 @@ bash scripts/deploy.sh upgrade
 ## 快速开始（五步）
 
 ```bash
-cd "$HOME/project/ShoppingLog/utility"
+cd "$HOME/project/DailyLog/utility"
 
 # 1️⃣ 开工前：读别人的改动 + 状态 + 大纲（必做，不可跳过）
 cat .agent-sync/AGENTS.md        # 强制公约

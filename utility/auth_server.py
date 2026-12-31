@@ -167,8 +167,15 @@ def ensure_auth_tables():
                 updated_at      TEXT
             );
             """
-        conn.executescript(ddl)
-        conn.commit()
+        # 业务账号在单库多前缀授权下**没有** user_* 的 DDL 权限（这是设计意图：
+        # 结构变更只走 scripts/dailylog_migrate.py）。表已存在时这里本无事可做，
+        # 因此把 DDL 失败降级为告警，不让「建不了用户表」把水电费进程拖死在启动阶段。
+        try:
+            conn.executescript(ddl)
+            conn.commit()
+        except Exception as e:
+            print(f"[auth] 用户表 DDL 跳过（业务账号无 DDL 权限，属预期）: {e}",
+                  file=sys.stderr, flush=True)
     finally:
         conn.close()
     # 0.7.0：统一身份映射表（与上面的方言 DDL 分开建，走统一封装）

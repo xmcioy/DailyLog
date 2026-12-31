@@ -37,10 +37,10 @@ DC_TAG="deploy-utility"
 
 # ---------- 路径与环境（$HOME 推导，不硬编码用户名） ----------
 # 0.7.0 起本子系统并入了 ShoppingLog 的 monorepo，源码位置从
-# $HOME/project/UtilityLog 变成 $HOME/project/ShoppingLog/utility。
+# $HOME/project/UtilityLog 变成 $HOME/project/DailyLog/utility。
 # 0.8.1 起老独立仓库已删除，回退分支同时移除：路径不对时直接报错，
 # 而不是悄悄跑起一份可能已经过期的老代码（那样最难排查）。
-MONOREPO_DIR="${UL_MONOREPO_DIR:-$HOME/project/ShoppingLog}"
+MONOREPO_DIR="${UL_MONOREPO_DIR:-$HOME/project/DailyLog}"
 REPO_DIR="${UL_REPO_DIR:-$MONOREPO_DIR/utility}"
 if [ ! -f "$REPO_DIR/auth_server.py" ]; then
   echo "[deploy-error] 未找到 $REPO_DIR/auth_server.py" >&2
@@ -111,7 +111,7 @@ write_supervisor_program() {
   ini="$ini_dir/$SUP_PROG.ini"
   cat > "$ini" <<EOF
 ; UtilityLog auth_server（127.0.0.1:${AUTH_PORT}，nginx ${NGINX_PORT} 反代过来）
-; 数据/配置/图片: $APP_DIR ；源码: $REPO_DIR（monorepo: \$HOME/project/ShoppingLog/utility）
+; 数据/配置/图片: $APP_DIR ；源码: $REPO_DIR（monorepo: \$HOME/project/DailyLog/utility）
 ; 由 deploy.sh 生成（upgrade 幂等刷新）；手动: supervisorctl -c $SUP_CONF restart $SUP_PROG
 ; 0.7.0：认证改由 ShoppingLog 统一负责（同一套用户 + shopping_token Cookie），
 ;         本进程只作 /utility/ 子路径下的网关；内部共享密钥在 $APP_DIR/auth_config.json
@@ -249,7 +249,7 @@ UtilityLog deploy.sh 0.5.4
 未经验证的版本不得发布。
 
 环境变量:
-  UL_MONOREPO_DIR       合并后的仓库根（默认 $HOME/project/ShoppingLog）
+  UL_MONOREPO_DIR       合并后的仓库根（默认 $HOME/project/DailyLog）
   UL_REPO_DIR           本源码目录（默认 $UL_MONOREPO_DIR/utility）
   UL_SHOPLOG_AUTH_BASE  统一认证主站地址（默认 http://127.0.0.1:8787）
   UL_INTERNAL_AUTH_TOKEN 内部共享密钥（默认从主站 config.local.json 读取）

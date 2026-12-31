@@ -1,7 +1,7 @@
 #!/bin/bash
 # =============================================================================
 # ShoppingLog 一键部署/升级脚本
-#   程序源码: $HOME/project/ShoppingLog   （git 仓库，仅代码与文档）
+#   程序源码: $HOME/project/DailyLog   （git 仓库，仅代码与文档）
 #   运行数据: $HOME/myapp/shoppinglog     （配置/数据库/图片/日志，升级不触碰）
 #
 # 用法:
@@ -11,7 +11,7 @@
 #   bash scripts/deploy.sh --restart      同默认升级
 #
 # 环境变量（可选）:
-#   SHOPLOG_SRC      源码目录    默认 $HOME/project/ShoppingLog
+#   SHOPLOG_SRC      源码目录    默认 $HOME/project/DailyLog
 #   SHOPLOG_APP      运行目录    默认 $HOME/myapp/shoppinglog
 #   SHOPLOG_PORT     服务端口    默认 8787
 #   SHOPLOG_PY       解释器路径  默认 PATH 上的 python3（MySQL 模式必须装 pymysql）
@@ -25,7 +25,7 @@ _DEPLOY_SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$_DEPLOY_SELF_DIR/../shared/deploy_common.sh"
 DC_TAG="deploy"
 
-SRC="${SHOPLOG_SRC:-$HOME/project/ShoppingLog}"
+SRC="${SHOPLOG_SRC:-$HOME/project/DailyLog}"
 APP="${SHOPLOG_APP:-$HOME/myapp/shoppinglog}"
 PORT="${SHOPLOG_PORT:-8787}"
 PY="${SHOPLOG_PY:-$(command -v python3 || echo python3)}"

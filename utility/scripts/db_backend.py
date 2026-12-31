@@ -83,7 +83,9 @@ REQUIRED_TABLES = {
     "user_users", "util_families", "util_family_members",
     "util_bills_water", "util_bills_electric", "util_bills_gas",
     # 0.8.7：api_tokens 已下线（全站统一 MCP API Key），不再作为必需表。
-    "user_settings",
+    # user_settings 属用户域（由 dailylog-auth 建表），业务账号通常是只读，
+    # 列进必需表会因「看不到表」误判为缺表而触发建表（DDL 无权限）。
+
     # 0.6.0：阶梯分档子表。加入必需表清单后，旧库首次连接就会补建，
     # 否则老库升级后 add_bill 写分档会直接撞 "no such table: bill_tiers"。
     "util_bill_tiers",
