@@ -17,8 +17,9 @@
   2. 需要「已登录」态时，先用真实 POST /api/login 拿到 shopping_token，再经
      反代的测试垫片 /__e2e/login 种进浏览器 Cookie（垫片只在 E2E_ALLOW_LOGIN_SHIM=1
      时存在，生产部署不加载本文件），随后 302 到目标页。
-  3. 点击类交互（顶栏「设置」打开主站设置弹窗、顶栏「退出登录」发出的请求）
-     用同源 iframe 承载真实页面，由断言页在浏览器内直接 click 并读回结果。
+  3. 交互类断言（顶栏「设置」的落点、顶栏「退出登录」发出的请求）用同源 iframe
+     承载真实页面读回结果。0.8.27 起设置是 `<a href="/settings.html">` 真链接，
+     页内已无设置触发点，因此只校验 href 而不再点击（点击会把 iframe 导航走）。
 """
 import html
 import http.client
@@ -251,17 +252,12 @@ def write_harness():
     out.navCount = d.querySelectorAll("#uniNav").length;
     out.name = nav ? (nav.querySelector('[data-uni-nav="name"]')||{}).textContent || "" : "";
 
-    // 设置
+    // 设置：0.8.27 起顶栏设置是 /settings.html 的真链接，页内已无设置触发点。
+    // 这里只读 href、不 click —— click 会把 iframe 导航走，step2 就拿不到原页面了。
     var st = nav ? nav.querySelector('[data-uni-nav="settings"]') : null;
     out.settingsTag = st ? st.tagName : "none";
-    out.dialogBefore = !!(d.getElementById("settingsModal") &&
-                          d.getElementById("settingsModal").classList.contains("on"));
-    if (st && st.tagName === "BUTTON") { st.click(); }
-    setTimeout(function(){
-      out.dialogAfter = !!(d.getElementById("settingsModal") &&
-                           d.getElementById("settingsModal").classList.contains("on"));
-      step2(d, nav);
-    }, 600);
+    out.settingsHref = st ? (st.getAttribute("href") || "") : "";
+    setTimeout(function(){ step2(d, nav); }, 300);
   }
 
   function step2(d, nav){
@@ -516,10 +512,10 @@ def main():
         attr_text(de, "name") == "xmcioy" and count_text(de, "退出登录") == 1)
 
     # ---------------- C. 购物 Tab 页面内部一致性 ----------------
-    rec("C1", "购物页可见的「设置」按钮已收进顶栏",
-        "#settingsBtn 为隐藏节点（hidden + display:none）",
-        "hidden 属性=" + ("有" if re.search(r'id="settingsBtn"[^>]*hidden', dh) else "无"),
-        re.search(r'id="settingsBtn"[^>]*hidden', dh) is not None)
+    rec("C1", "购物页已无页内设置触发点（入口只在顶栏）",
+        "无 id=settingsBtn",
+        "settingsBtn=" + ("有" if re.search(r'id="settingsBtn"', dh) else "无"),
+        re.search(r'id="settingsBtn"', dh) is None)
     rec("C2", "购物页设置弹窗内不再有「退出登录」",
         "无 id=logoutBtn",
         "logoutBtn=" + ("有" if 'id="logoutBtn"' in dh else "无"),
@@ -527,12 +523,11 @@ def main():
 
     # ---------------- D. 真实交互（浏览器里 click） ----------------
     h = harness(token, "/")
-    rec("D1", "真实浏览器：顶栏「设置」点开主站设置弹窗",
-        "点击前 off、点击后 on",
-        f"before={h.get('dialogBefore')} after={h.get('dialogAfter')} "
-        f"settingsTag={h.get('settingsTag')} err={h.get('error','')}",
-        h.get("settingsTag") == "BUTTON" and h.get("dialogBefore") is False
-        and h.get("dialogAfter") is True)
+    rec("D1", "真实浏览器：顶栏「设置」是指向全站设置页的真链接",
+        "settings=A 且 href=/settings.html",
+        f"settingsTag={h.get('settingsTag')} href={h.get('settingsHref')!r} "
+        f"err={h.get('error','')}",
+        h.get("settingsTag") == "A" and h.get("settingsHref") == "/settings.html")
     calls = h.get("logoutCalls") or []
     call = calls[0] if calls else {}
     rec("D2", "真实浏览器：顶栏「退出登录」发出 POST /api/logout",
@@ -614,8 +609,8 @@ def main():
         bad.append("utility settings 仍有 /utility/logout 链接")
     if 'class="userbar"' in src["utility/site/index.html"]:
         bad.append("utility index 仍有 userbar")
-    if "settingsBtn').onclick" in src["site/index.html"]:
-        bad.append("settingsBtn 绑定未做判空")
+    if re.search(r'id="settingsBtn"', src["site/index.html"]):
+        bad.append("site/index.html 仍有已废弃的 #settingsBtn")
     rec("F1", "已删除元素不再被脚本裸引用（grep 无报错风险）",
         "无残留裸引用", "; ".join(bad) or "全部已判空/已删除", not bad)
 

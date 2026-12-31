@@ -313,10 +313,8 @@ button.sm{padding:6px 12px;font-size:12px;border-radius:8px}
       <a class="btn" id="publicBtn" href="/public.html" target="_blank" rel="noopener">🌐 公开广场</a>
       <a class="btn" id="expiryBtn" href="/expiry.html" title="保质期到期提醒">⏰ 保质期提醒</a>
       <button class="btn solid" id="csvBtn">导出 CSV</button>
-      <!-- 0.7.2：可见的「⚙️ 设置」按钮已上移到全站统一顶栏；这里保留一个隐藏
-           的 #settingsBtn 作为顶栏的触发点（uni-nav 会 click 它打开设置弹窗），
-           这样既不会出现两个设置入口，也不用改 openSettings 的绑定逻辑。 -->
-      <button class="btn" id="settingsBtn" hidden style="display:none">设置</button>
+      <!-- 0.8.27：设置入口只在全站顶栏（uni-nav.js 渲染的真链接），本页不再留隐藏
+           触发点 —— 0.7.2 那个 #settingsBtn 是给旧设置弹窗用的，弹窗已删，一并去掉。 -->
       <button class="btn" id="themeBtn">🌙 深色模式</button>
     </div>
   </div>
@@ -1505,13 +1503,6 @@ function submitItem(){
   }
 }
 
-function openSettings(){
-  /* 0.8.7：设置收敛到全站唯一页面 /settings.html（账号 / MCP Key / 改密码 /
-     水电费家庭共享同一页）。0.8.26：本页原 #settingsModal 弹窗的 HTML、CSS
-     与整套专属脚本（Key 列表 / 改密码 / 用户管理）已彻底移除，这里只剩跳转。 */
-  location.href = "/settings.html";
-}
-
 function logout(){
   // 0.7.2：页面内的退出入口已移除，退出统一走顶栏（/uni-nav.js → POST /api/logout）。
   // 这里保留函数是为了兼容可能的旧调用点；仍走同一服务端接口，绝不靠 JS 删 Cookie
@@ -1583,12 +1574,6 @@ document.getElementById("csvBtn").onclick=()=>{
 
 /* 0.1 多用户交互绑定 */
 document.getElementById("addBtn").onclick=openAddModal;
-/* 0.7.2：设置入口在顶栏，但触发点仍是这个（隐藏的）#settingsBtn；
-   元素缺失时不能抛错，否则后面整段绑定都会中断。 */
-(function(){
-  const sb=document.getElementById("settingsBtn");
-  if(sb) sb.onclick=openSettings;
-})();
 document.getElementById("modalClose").onclick=()=>document.getElementById("itemModal").classList.remove("on");
 document.getElementById("itemSave").onclick=submitItem;
 document.getElementById("fRatingClear").onclick=()=>setRating(0);

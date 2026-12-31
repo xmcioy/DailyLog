@@ -5,6 +5,23 @@
 
 ---
 
+## 0.8.27（2026-12-31）
+
+**设置入口收敛到顶栏真链接：页内 `#settingsBtn` 删除，e2e 断言同步到新行为**
+
+0.8.7 之后顶栏「设置」已由 `site/uni-nav.js` 渲染成 `<a href="/settings.html">` 真链接，
+但 `site/index.html` 还留着 0.7.2 时期的隐藏 `<button id="settingsBtn">`、`openSettings()`
+函数和 `if(sb) sb.onclick=openSettings` 绑定。三者只互相引用，uni-nav 从不点击它
+（它自己就带 `openSettings` 与 `a[href]`），属纯死代码，本次一并删除。
+
+`docs/e2e/e2e_nav.py` 随之对齐：原断言是「点击设置打开主站设置弹窗」
+（`dialogBefore` / `dialogAfter`）、「`#settingsBtn` 为隐藏节点」、「`settingsBtn` 绑定需判空」，
+现在改为「页内无 `#settingsBtn`」+「顶栏 settings 是 `A` 且 `href=/settings.html`」+
+「废弃元素已删除」。harness 不再点击设置，只读 `href` —— 点真链接会把 iframe 导航走，
+后面「退出登录」那条断言就拿不到原页面了。
+
+---
+
 ## 0.8.26（2026-12-31）
 
 **凭据明文收敛到签发通道；index.html 最后一块设置死代码清掉；supervisor 重启参数统一**
