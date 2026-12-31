@@ -1,0 +1,41 @@
+; =============================================================================
+; DailyLog 用户体系服务（dailylog-auth）—— 监听 127.0.0.1:8786
+;
+; 职责：注册 / 登录 / 登出 / 会话校验 / 密码 / 用户管理 / API Key / 系统设置。
+; 只持有 dailylog 库 user_* 前缀表权限；业务表由 shop / util 各自负责。
+; 业务进程（dailylog-shop、dailylog-util）把这些端点反向代理到本进程，
+; 前端路径与 Cookie（dailylog_token）不变。
+;
+; 三进程分工与「为什么拆」见 docs/ARCHITECTURE.md。
+;
+; 占位符：
+;   <PYTHON>                  带 pymysql 的 Python 解释器（shared/deploy_common.sh 统一选）
+;   <DAILYLOG_SRC>            仓库根绝对路径
+;   <DAILYLOG_AUTH_DIR>       运行数据目录（config.local.json / 日志 / 图片）
+;   <DAILYLOG_INTERNAL_TOKEN> 进程间互认密钥（部署脚本生成，绝不入仓库）
+;
+; 使用：
+;   cp docs/supervisor.dailylog-auth.ini.example ~/myapp/supervisor/conf.d/dailylog-auth.ini
+;   supervisorctl -c ~/myapp/supervisor/supervisord.conf reread && update
+;
+; 注意：结构变更（DDL）不走本进程，用管理凭据执行
+;       python3 scripts/dailylog_migrate.py --database dailylog
+;       因此这里设 DAILYLOG_SKIP_SCHEMA=1。
+; =============================================================================
+
+[program:dailylog-auth]
+command=<PYTHON> scripts/server.py --port 8786
+directory=<DAILYLOG_SRC>
+environment=DAILYLOG_ROLE="auth",DAILYLOG_ROOT="<DAILYLOG_AUTH_DIR>",DAILYLOG_SKIP_SCHEMA="1",DAILYLOG_INTERNAL_TOKEN="<DAILYLOG_INTERNAL_TOKEN>",PYTHONUNBUFFERED="1",PATH="/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+autostart=true
+autorestart=true
+startsecs=3
+startretries=10
+stopsignal=TERM
+stopwaitsecs=10
+stopasgroup=true
+killasgroup=true
+stdout_logfile=<DAILYLOG_AUTH_DIR>/logs/server.log
+stdout_logfile_maxbytes=50MB
+stdout_logfile_backups=3
+redirect_stderr=true
