@@ -170,9 +170,19 @@ def ensure_auth_tables():
         # 业务账号在单库多前缀授权下**没有** user_* 的 DDL 权限（这是设计意图：
         # 结构变更只走 scripts/dailylog_migrate.py）。表已存在时这里本无事可做，
         # 因此把 DDL 失败降级为告警，不让「建不了用户表」把水电费进程拖死在启动阶段。
+        # MySQL 下先探测存在性，避免每次启动都打一条必然失败的 1142。
+        need_ddl = True
+        if db_backend.get_backend() == "mysql":
+            try:
+                conn.execute("SELECT 1 FROM user_users LIMIT 1")
+                conn.execute("SELECT 1 FROM user_settings LIMIT 1")
+                need_ddl = False
+            except Exception:
+                need_ddl = True
         try:
-            conn.executescript(ddl)
-            conn.commit()
+            if need_ddl:
+                conn.executescript(ddl)
+                conn.commit()
         except Exception as e:
             print(f"[auth] 用户表 DDL 跳过（业务账号无 DDL 权限，属预期）: {e}",
                   file=sys.stderr, flush=True)

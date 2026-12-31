@@ -500,6 +500,13 @@ def ensure_mapping_table(conn=None):
         conn = db_backend.get_conn()
     try:
         if db_backend.get_backend() == "mysql":
+            # 业务账号按前缀最小授权只有 DML，没有 CREATE；建表由管理凭据的
+            # 迁移脚本负责。这里先探测存在性，避免每次启动都刷一条 1142。
+            try:
+                conn.execute("SELECT 1 FROM util_unified_users LIMIT 1").fetchone()
+                return
+            except Exception:
+                pass
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS util_unified_users ("
                 " id BIGINT NOT NULL,"
