@@ -1557,10 +1557,12 @@ class Handler(BaseHTTPRequestHandler):
             }
         finally:
             conn.close()
+        # 0.8.26：明文凭据只走各自的签发通道 —— 会话 token 由 /api/login 返回并
+        # 直接落到 HttpOnly Cookie；长期 Key 由 /api/apikeys 列表（本人）与
+        # /api/token 重置返回。设置接口一律只回脱敏值，避免任意一次 GET 就能把
+        # 长期凭据抄走。
         self._send(200, {"ok": True, "system": sys_, "user": {
             "token_masked": mask_key(user["token"]),
-            "token": user["token"],
-            "apikey": user.get("apikey") or "",
             "apikey_masked": mask_key(user.get("apikey") or ""),
         }})
 
@@ -1868,7 +1870,9 @@ class Handler(BaseHTTPRequestHandler):
             conn.commit()
         finally:
             conn.close()
-        self._send(200, {"ok": True, "username": username, "token": token, "apikey": apikey})
+        # 0.8.26：注册只建账号，不再回明文 token / apikey —— 前端注册完统一跳
+        # 登录页，会话 token 由 /api/login 签发，长期 Key 在 /api/apikeys 里取。
+        self._send(200, {"ok": True, "username": username})
 
     # ---- 登录 ----
     def _handle_login(self):
@@ -1895,8 +1899,9 @@ class Handler(BaseHTTPRequestHandler):
             conn.commit()
         finally:
             conn.close()
-        self._send(200, {"ok": True, "username": u["username"], "token": new_token,
-                         "apikey": u.get("apikey") or ""}, extra_headers={
+        # 0.8.26：登录只回会话 token（并已写进 HttpOnly Cookie）；长期 apikey
+        # 不在这里暴露，改由 /api/apikeys 列表交付。
+        self._send(200, {"ok": True, "username": u["username"], "token": new_token}, extra_headers={
             "Set-Cookie": auth.session_cookie(new_token),
         })
 

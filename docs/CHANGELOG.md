@@ -5,6 +5,56 @@
 
 ---
 
+## 0.8.26（2026-12-31）
+
+**凭据明文收敛到签发通道；index.html 最后一块设置死代码清掉；supervisor 重启参数统一**
+
+### 一、`/api/settings` 不再回明文凭据，登录只回会话 token
+
+改之前的明文出口有四处，其中三处是"随时可查"而非"签发时一次性交付"：
+
+| 接口 | 改前 | 改后 |
+|---|---|---|
+| `GET /api/settings` | `user.token` + `user.apikey` 明文 | 只回 `token_masked` / `apikey_masked` |
+| `POST /api/login` | `token` + `apikey` | 只回 `token`（并写 HttpOnly Cookie） |
+| `POST /api/register` | `token` + `apikey` | 只回 `username`（前端注册完本来就跳登录页） |
+| `GET /api/apikeys` | 本人可见完整 `api_key` | 不变（Key 管理页的正式出口） |
+| `POST /api/token` | `token` + `apikey` | 不变（重置即轮换，新值必须当面交付） |
+
+判定依据是"凭据能不能被顺手抄走"：`GET /api/settings` 是一次普通读接口，被 XSS / 共享机器 /
+截图泄露一次就等于把长期 Key 交出去了；而登录与重置是签发动作，一次性交付是必须的。
+唯一消费 `/api/settings` 明文的前端代码是 `site/index.html` 里 `openSettings()` 的
+`return` 之后的死代码（见下节），删掉无行为影响；`site/settings.html` 走 `/api/apikeys`，
+水电费侧不消费该接口。
+
+### 二、`site/index.html` 的 `#settingsModal` 死代码彻底移除
+
+0.8.7 把设置收敛到全站唯一 `/settings.html` 之后，`index.html` 里的弹窗只是"不再可达"，
+HTML、CSS 与整套专属脚本一直留着。本次清理 328 行：
+
+- HTML：`#settingsModal` 整块（账号 / MCP Key / 改密码 / 用户管理四个区）；
+- CSS：`#itemModal,#settingsModal` 合并选择器里脱掉 `#settingsModal`；
+- JS：`openSettings()` 里 `return` 之后的不可达分支、`NEW_KEY` / `escAttr` / `loadKeys` /
+  `addKey` / `deleteKey` / `copyText` / `copyToken` / `savePassword` / `switchUserTab` /
+  `loadUsers` / `userAction` 等弹窗专属函数，以及 `settingsClose` / `tokenCopyBtn` /
+  `keyAddBtn` / `pwdSaveBtn` / `tabUsers` / `tabBin` / `sAllowReg` 七处 DOM 绑定和
+  `ME_APIKEY` 变量。
+
+**这些绑定必须先删元素再删绑定**：`document.getElementById("settingsClose").onclick=…`
+在元素消失后会抛 `TypeError`，把后面整段事件绑定（新增记录、图片拖拽、遮罩关闭）一起中断
+——这正是本次清理要连绑定一起处理的直接原因。删除后 `openSettings()` 只剩
+`location.href = "/settings.html"`，顶栏隐藏的 `#settingsBtn` 触发点保持不变。
+
+### 三、supervisor `startretries` 统一为 20
+
+`dailylog-auth` / `dailylog-shop` 原来是 10，`dailylog-util` 是 20。三者在同一台机器上共享
+MySQL 与 Python 解释器，启动失败的诱因相同（数据库还没起来、端口还在 TIME_WAIT、
+解释器升级后首次冷启动慢），没有理由给 auth/shop 更少的重试次数——10 次失败后进程进入
+`FATAL`，supervisor 不再自动拉起，反而要人肉介入。现统一为 20，
+`docs/supervisor.dailylog-*.ini.example` 同步。
+
+---
+
 ## 0.8.7（2026-12-31）
 
 **设置合并为一个页面，凭据表合并为一套：全站只留一个设置入口、一套 API Key**

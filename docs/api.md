@@ -28,9 +28,9 @@
 | GET | /api/public | 无 | 公开广场：按商品名分组 + 分页（`page/size/q`，`flat=1` 返回原始行）；**只返回可共享字段** |
 | GET | /api/public-image | 无 | 公开广场图片出口（`?p=images/...`）；只流出属于公开记录的图片，其余 403/404 |
 | GET | /api/users | 管理员 | 用户列表（`?bin=1` 只返回回收站；不含密码哈希） |
-| GET | /api/settings | 必选 | 系统与用户设置（脱敏） |
-| POST | /api/register | 无 | 注册（需系统开关，含密码强度校验） |
-| POST | /api/login | 无 | 登录，返回 token + Set-Cookie |
+| GET | /api/settings | 必选 | 系统与用户设置（**只回脱敏凭据**，明文一律不在本接口出现） |
+| POST | /api/register | 无 | 注册（需系统开关，含密码强度校验）；**只建账号，不回明文凭据** |
+| POST | /api/login | 无 | 登录，返回会话 token + Set-Cookie（**长期 apikey 不走这里**） |
 | POST | /api/logout | 无 | 退出登录：服务端下发过期 Cookie（HttpOnly 只能服务端清） |
 | POST | /api/mcp | 必选 | MCP（JSON-RPC 2.0）端点，10 个工具；skill / AI 客户端用 |
 | POST | /api/add | 必选 | 新增记录（传 `item_id` 为复购：只加一条购买记录） |
@@ -42,7 +42,7 @@
 | POST | /api/images | 必选 | 图片预上传：归档并返回路径，不建记录 |
 | POST | /api/images/delete | 必选 | 删除单张图片（可带 `item_id` 同步摘除） |
 | POST | /api/password | 必选 | 修改自己的密码（返回新 token） |
-| POST | /api/token | 必选 | 重置自己的 API Token |
+| POST | /api/token | 必选 | 重置自己的 API Token；返回新会话 token + 新 apikey（apikey 的一次性轮换交付点） |
 | GET | /api/apikeys | 必选 | MCP API Key 列表（`mcp_apikeys` 表；一用户多把，**本人可见完整明文** `api_key`，另附脱敏 `prefix`） |
 | POST | /api/apikeys | 必选 | 新建一把 UUID4 格式 MCP Key（JSON `{name}`），返回完整明文 |
 | POST | /api/apikeys/delete | 必选 | 删除自己的某把 MCP Key（JSON `{id}`） |
@@ -163,12 +163,14 @@
 ```
 
 ### GET /api/settings
-返回系统设置（仅 `allow_register`，模型相关键已全部移除）与用户设置（token 脱敏）。
+返回系统设置（仅 `allow_register`，模型相关键已全部移除）与用户设置。
+**只回脱敏值**：0.8.26 起不再返回明文 `token` / `apikey`，明文只在各自签发通道出现
+（会话 token → `POST /api/login`；长期 Key → `GET /api/apikeys`、`POST /api/token`）。
 ```
 200 {
   "ok": true,
   "system": {"allow_register": "0"},
-  "user": {"token_masked": "…"}
+  "user": {"token_masked": "…", "apikey_masked": "…"}
 }
 ```
 
@@ -176,15 +178,16 @@
 开放注册受 `settings.allow_register` 控制（默认关闭）。
 ```
 请求: {"username": "<2-32字符>", "password": "<≥6位>"}
-200 {"ok": true, "username": "…", "token": "<新token>"}
+200 {"ok": true, "username": "…"}            （0.8.26 起不回明文 token / apikey）
 400 缺参 / 长度不符；403 注册未开放；409 用户名已存在
 ```
 
 ### POST /api/login
-登录成功即轮换 token（旧 token 失效），下发 Set-Cookie。
+登录成功即轮换 token（旧 token 失效），下发 Set-Cookie。**这是会话 token 唯一的明文出口**；
+长期 apikey 不再随登录返回。
 ```
 请求: {"username": "…", "password": "…"}
-200 {"ok": true, "username": "…", "token": "<新token>"} + Set-Cookie: shopping_token=…
+200 {"ok": true, "username": "…", "token": "<新token>"} + Set-Cookie: dailylog_token=…
 401 用户名或密码错误
 ```
 

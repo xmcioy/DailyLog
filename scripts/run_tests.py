@@ -174,7 +174,8 @@ class Server:
         code, d = self.post("/api/register", {"username": username, "password": password})
         if code != 200:
             raise AssertionError(f"注册 {username} 失败: {code} {d}")
-        tok = d["token"]
+        # 0.8.26：注册不再回明文 token（会话只由 /api/login 签发），按真实前端
+        # 流程补一次登录拿会话 token。
         if admin:
             con = sqlite3.connect(str(db_path))
             try:
@@ -182,7 +183,10 @@ class Server:
                 con.commit()
             finally:
                 con.close()
-        return tok
+        code, d = self.post("/api/login", {"username": username, "password": password})
+        if code != 200:
+            raise AssertionError(f"登录 {username} 失败: {code} {d}")
+        return d["token"]
 
     def apikey_of(self, username):
         """取长期 apikey（0.6.32：MCP 端点只认它，不认登录 token）。"""
@@ -279,13 +283,18 @@ def t_register_weak(s):
         assert_true(d.get("error"), "应有错误信息")
 
 
-@case("注册：强密码通过，返回 token")
+@case("注册：强密码通过，不回明文 token / apikey")
 def t_register_ok(s):
     c = s.make_user("admin_boot2", "Admin@12345", admin=True)
     s.post("/api/settings", {"allow_register": "1"}, c)
     code, d = s.post("/api/register", {"username": "newuser", "password": "Str0ng!pass"})
     assert_eq(code, 200, "注册应成功")
-    assert_true(d.get("token"), "应返回 token")
+    # 0.8.26：注册只建账号 —— 会话 token 由 /api/login 签发，长期 Key 走 /api/apikeys
+    assert_true("token" not in d, "注册不应回明文 token")
+    assert_true("apikey" not in d, "注册不应回明文 apikey")
+    code, d2 = s.post("/api/login", {"username": "newuser", "password": "Str0ng!pass"})
+    assert_eq(code, 200, "新账号应能登录")
+    assert_true(d2.get("token"), "登录应返回 token")
 
 
 @case("登录：密码错误 401，正确 200 且轮换 token")
@@ -1174,14 +1183,18 @@ def t_logout(s):
     assert_eq(s.get("/api/me", tok)[0], 200, "退出网页不应把 API Token 一起废掉")
 
 
-@case("设置：本人能看到完整 Token（不脱敏）")
+@case("设置：只回脱敏凭据，不回明文 Token / apikey")
 def t_settings_token_plain(s):
     tok = s.make_user("tk1", "Tk@123456")
     code, d = s.get("/api/settings", tok)
     assert_eq(code, 200, "读取设置应成功")
-    full = (d.get("user") or {}).get("token") or ""
-    assert_eq(full, tok, "应返回完整 Token 供复制")
-    assert_true("*" not in full, "不应含掩码星号")
+    u = d.get("user") or {}
+    # 0.8.26：/api/settings 只给脱敏值，明文只在各自签发通道出现
+    assert_true("token" not in u, "设置不应回明文 token")
+    assert_true("apikey" not in u, "设置不应回明文 apikey")
+    assert_true(tok not in str(u), "响应里不应出现完整 token 值")
+    assert_true("*" in (u.get("token_masked") or ""), "应回带掩码的 token")
+    assert_true("*" in (u.get("apikey_masked") or ""), "应回带掩码的 apikey")
 
 
 @case("公开广场：不泄露购买记录（价格/日期/渠道/地点/数量）")

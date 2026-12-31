@@ -186,8 +186,8 @@ table.nutri td.mid{color:var(--warn);font-weight:600}
 /* Modal */
 #modal{position:fixed;inset:0;background:rgba(0,0,0,.55);display:none;z-index:90;align-items:center;justify-content:center;padding:20px}
 #modal.on{display:flex}
-#itemModal,#settingsModal{position:fixed;inset:0;background:rgba(0,0,0,.55);display:none;z-index:95;align-items:center;justify-content:center;padding:20px}
-#itemModal.on,#settingsModal.on{display:flex}
+#itemModal{position:fixed;inset:0;background:rgba(0,0,0,.55);display:none;z-index:95;align-items:center;justify-content:center;padding:20px}
+#itemModal.on{display:flex}
 .form-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
 .form-grid .full{grid-column:1/-1}
 .form-grid label{display:block;font-size:12px;color:var(--muted);margin-bottom:5px}
@@ -511,67 +511,6 @@ button.sm{padding:6px 12px;font-size:12px;border-radius:8px}
   </div>
 </div>
 
-<div id="settingsModal">
-  <div class="modal-card wide">
-    <div class="modal-head"><h3>设置</h3><button id="settingsClose" type="button">✕</button></div>
-    <div class="modal-body">
-      <div class="st-sec">
-        <h4>我的账号</h4>
-        <div class="kv"><span>用户名</span><b id="sUsername">-</b></div>
-        <div class="kv"><span>账号类型</span><b id="sRole">-</b></div>
-        <div class="kv"><span>注册时间</span><b id="sCreated">-</b></div>
-      </div>
-
-      <div class="st-sec">
-        <h4>MCP API Key</h4>
-        <p class="st-hint">供 MCP / CLI / skill / API 客户端使用（<code>Authorization: Bearer &lt;key&gt;</code>）。一个账号可持有多把，统一 UUID4 格式，存库持久，服务重启不丢；<b>列表里直接显示完整 Key，可选中，也可点「复制」一键复制</b>。<b>登录、改密码都不会影响这些 Key</b>。<b>这套 Key 全站通用：购物记录与水电费的 MCP / CLI 共用同一把，任一处新增或吊销即时对两边生效。</b></p>
-        <div class="tok-label">添加新 Key</div>
-        <div class="btn-row" style="align-items:center">
-          <input id="newKeyName" placeholder="备注名（可选，如：家里脚本 / Marvis MCP）" style="flex:1;min-width:180px;margin:0;border:1px solid var(--line);background:var(--panel2);color:var(--text);border-radius:10px;padding:9px 12px;font-size:13px;outline:none">
-          <button type="button" id="keyAddBtn">添加</button>
-        </div>
-        <code class="token-box" id="sTokenShow" style="display:none">-</code>
-        <div class="btn-row" id="keyCopyRow" style="display:none">
-          <button class="ghost sm" type="button" id="tokenCopyBtn">复制新 Key</button>
-          <span class="st-hint" style="margin:0">下方列表里也能随时复制完整 Key</span>
-        </div>
-        <div class="st-msg" id="tokenMsg"></div>
-        <div id="keyListBox" style="margin-top:10px"></div>
-      </div>
-
-      <div class="st-sec">
-        <h4>修改密码</h4>
-        <p class="st-hint">至少 8 位，需包含字母、数字、符号中的两类。改密后需重新登录。</p>
-        <div class="form-grid">
-          <div class="full"><label>当前密码</label><input id="sOldPwd" type="password" autocomplete="current-password"></div>
-          <div><label>新密码</label><input id="sNewPwd" type="password" autocomplete="new-password"></div>
-          <div><label>确认新密码</label><input id="sNewPwd2" type="password" autocomplete="new-password"></div>
-        </div>
-        <div class="btn-row"><button class="primary sm" type="button" id="pwdSaveBtn">修改密码</button></div>
-        <div class="st-msg" id="pwdMsg"></div>
-      </div>
-
-      <div class="st-sec" id="adminSec" style="display:none">
-        <h4>用户管理（管理员）</h4>
-        <label class="st-check"><input type="checkbox" id="sAllowReg"> 开放注册</label>
-        <div class="btn-row" style="margin:10px 0">
-          <button class="ghost primary" type="button" id="tabUsers">全部用户</button>
-          <button class="ghost" type="button" id="tabBin">回收站</button>
-        </div>
-        <div class="st-hint" id="userBinHint" style="display:none">
-          回收站内的账号无法登录、数据完整保留。恢复后立即可用；永久删除才会真正删掉该用户的记录和图片。
-        </div>
-        <div id="userList" class="user-list"></div>
-        <div class="st-msg" id="userMsg"></div>
-      </div>
-
-      <div class="modal-foot">
-        <!-- 0.7.2：弹窗内的「退出登录」已移除 —— 全站只保留顶栏一个退出入口 -->
-        <button class="primary" type="button" onclick="document.getElementById('settingsModal').classList.remove('on')">关闭</button>
-      </div>
-    </div>
-  </div>
-</div>
 
 <div id="lb">
   <button class="close" id="lbClose">✕</button>
@@ -1087,7 +1026,7 @@ function requireLogin(action){
   }
   return true;
 }
-let ME_ID=null, ME_IS_ADMIN=false, ME_APIKEY="";
+let ME_ID=null, ME_IS_ADMIN=false;
 function loadMe(){
   return api("/me").then(d=>{
     if(d.ok){ ME_ID=d.id; ME_IS_ADMIN=!!d.is_admin; setGuest(false); }
@@ -1595,263 +1534,12 @@ function submitItem(){
 }
 
 function openSettings(){
-  /* 0.8.7：设置已收敛到全站唯一页面 /settings.html（账号 / MCP Key / 改密码 /
-     水电费家庭共享同一页）。本页原 #settingsModal 弹窗自此不再可达；弹窗 HTML 与
-     内部绑定暂时保留，避免在 22 万字符的单文件里做大范围删改引入回归，
-     下次整体整理 index.html 时可一并移除。任何历史调用点都统一跳过去。 */
+  /* 0.8.7：设置收敛到全站唯一页面 /settings.html（账号 / MCP Key / 改密码 /
+     水电费家庭共享同一页）。0.8.26：本页原 #settingsModal 弹窗的 HTML、CSS
+     与整套专属脚本（Key 列表 / 改密码 / 用户管理）已彻底移除，这里只剩跳转。 */
   location.href = "/settings.html";
-  return;
-  // eslint-disable-next-line no-unreachable
-  const m=document.getElementById("settingsModal");
-  ["tokenMsg","pwdMsg","userMsg"].forEach(id=>{const e=document.getElementById(id); if(e) e.textContent="";});
-  api("/me").then(me=>{
-    if(!me.ok){ alert("读取账号信息失败："+(me.error||"未知错误")); return; }
-    document.getElementById("sUsername").textContent=me.username||"-";
-    document.getElementById("sRole").textContent=me.is_admin?"管理员":"普通用户";
-    document.getElementById("sCreated").textContent=me.created_at||"-";
-    // API Key 展示：优先用 /api/settings 返回的明文（本人可见）
-    api("/settings").then(d=>{
-      if(d.ok){
-        const s=d.system||{}, u=d.user||{};
-        // 本人可见明文；只有拿不到时才回退到脱敏
-        ME_APIKEY=u.apikey||"";
-        document.getElementById("sAllowReg").checked=(String(s.allow_register)==="1");
-        loadKeys();
-      }
-      if(me.is_admin){
-        document.getElementById("adminSec").style.display="";
-        // 每次打开设置都回到「全部用户」页签，避免上次停在回收站导致页签样式与内容错位
-        switchUserTab(false);
-      } else {
-        document.getElementById("adminSec").style.display="none";
-      }
-      m.classList.add("on");
-    });
-  });
-}
-/* ---- MCP API Key（一用户多把，UUID4）---- */
-let NEW_KEY="";
-function escAttr(v){ return String(v==null?"":v).replace(/[&<>"']/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
-
-function loadKeys(){
-  const box=document.getElementById("keyListBox");
-  api("/apikeys").then(d=>{
-    if(!d.ok){ box.innerHTML='<div class="st-hint">读取失败：'+escAttr(d.error||"未知错误")+'</div>'; return; }
-    const list=d.keys||[];
-    if(!list.length){ box.innerHTML='<div class="st-hint">还没有 API Key，点上方「添加」创建</div>'; return; }
-    // Key 列直接显示完整明文（等宽、可选中），并给每行一个「复制」按钮；
-    // 老接口若只回 prefix（脱敏），则退化为展示 prefix 且复制按钮禁用。
-    const rows=list.map(k=>{
-      const full=k.api_key||"";
-      const shown=full||k.prefix||"";
-      const cell=full
-        ? `<span class="key-full" style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;user-select:text;-webkit-user-select:text;word-break:break-all">${escAttr(full)}</span>`
-        : `<span style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px">${escAttr(shown)}</span>`;
-      const btn=full
-        ? `<button class="ghost sm" type="button" data-copy="${escAttr(k.id)}">复制</button>`
-        : `<button class="ghost sm" type="button" disabled title="服务端未返回完整 Key">复制</button>`;
-      return `<tr>
-      <td>${escAttr(k.name||"-")}</td>
-      <td style="max-width:420px">${cell}</td>
-      <td>${escAttr(k.created_at||"-")}</td>
-      <td>${escAttr(k.last_used||"从未使用")}</td>
-      <td style="white-space:nowrap">${btn} <button class="ghost sm" type="button" data-del="${escAttr(k.id)}" data-name="${escAttr(k.name||"")}">删除</button></td>
-    </tr>`;}).join("");
-    box.innerHTML=`<table class="mini-table" style="width:100%;border-collapse:collapse;font-size:13px">
-      <thead><tr><th>备注名</th><th>Key</th><th>创建时间</th><th>最近使用</th><th>操作</th></tr></thead>
-      <tbody>${rows}</tbody></table>`;
-    box.querySelectorAll("button[data-del]").forEach(b=>{
-      b.onclick=()=>deleteKey(b.getAttribute("data-del"), b.getAttribute("data-name"));
-    });
-    box.querySelectorAll("button[data-copy]").forEach(b=>{
-      const id=b.getAttribute("data-copy");
-      const hit=list.find(k=>String(k.id)===String(id));
-      b.onclick=()=>copyText(hit && hit.api_key ? hit.api_key : "",
-                             document.getElementById("tokenMsg"), b);
-    });
-  });
 }
 
-function addKey(){
-  const name=document.getElementById("newKeyName").value||"";
-  const msg=document.getElementById("tokenMsg");
-  api("/apikeys",{method:"POST",body:JSON.stringify({name})}).then(d=>{
-    if(d.ok){
-      NEW_KEY=d.api_key||"";
-      const box=document.getElementById("sTokenShow");
-      box.style.display=""; box.textContent=NEW_KEY;
-      document.getElementById("keyCopyRow").style.display="";
-      document.getElementById("newKeyName").value="";
-      msg.textContent="已创建，点击「复制新 Key」或下方列表的「复制」即可复制（列表随时可查看完整值）"; msg.style.color="var(--good)";
-      loadKeys();
-    } else {
-      msg.textContent=d.error||"创建失败"; msg.style.color="var(--bad)";
-    }
-  });
-}
-
-function deleteKey(id, name){
-  const msg=document.getElementById("tokenMsg");
-  if(!confirm("删除后该 Key 立即失效，使用它的 MCP / 脚本需换新 Key。确认删除"+(name?("「"+name+"」"):"")+"？")) return;
-  api("/apikeys/delete",{method:"POST",body:JSON.stringify({id:String(id)})}).then(d=>{
-    if(d.ok){ msg.textContent="已删除 ✓"; msg.style.color="var(--good)"; loadKeys(); }
-    else { msg.textContent=d.error||"删除失败"; msg.style.color="var(--bad)"; }
-  });
-}
-
-/* 通用复制：优先 Clipboard API，不可用/被拒时降级到 execCommand，
-   再失败就明确提示「手动选中复制」，绝不静默失败。 */
-function copyText(text, msgEl, btn){
-  const msg=msgEl||document.getElementById("tokenMsg");
-  const tip=(t,good)=>{ if(msg){ msg.textContent=t; msg.style.color=good?"var(--good)":"var(--bad)"; } };
-  const flash=()=>{
-    if(!btn) return;
-    const old=btn.textContent;
-    btn.textContent="已复制";
-    setTimeout(()=>{ btn.textContent=old; }, 1200);
-  };
-  const t=text||"";
-  if(!t){ tip("没有可复制的 Key", false); return Promise.resolve(false); }
-  const legacy=()=>{
-    const ta=document.createElement("textarea");
-    ta.value=t;
-    ta.setAttribute("readonly","");
-    ta.style.position="fixed"; ta.style.top="-1000px"; ta.style.opacity="0";
-    document.body.appendChild(ta);
-    ta.select(); ta.setSelectionRange(0, t.length);
-    let ok=false;
-    try{ ok=document.execCommand("copy"); }catch(e){ ok=false; }
-    document.body.removeChild(ta);
-    return ok;
-  };
-  if(navigator.clipboard && navigator.clipboard.writeText){
-    return navigator.clipboard.writeText(t).then(()=>{
-      tip("已复制到剪贴板 ✓", true); flash(); return true;
-    }).catch(()=>{
-      if(legacy()){ tip("已复制（降级模式）✓", true); flash(); return true; }
-      tip("浏览器拒绝了剪贴板权限：请手动选中 Key 后按 ⌘C 复制", false); return false;
-    });
-  }
-  if(legacy()){ tip("已复制（降级模式）✓", true); flash(); return true; }
-  tip("当前浏览器不支持自动复制：请手动选中 Key 后按 ⌘C 复制", false);
-  return Promise.resolve(false);
-}
-
-function copyToken(){
-  const t=NEW_KEY||"";
-  const msg=document.getElementById("tokenMsg");
-  if(!t){ msg.textContent="没有可复制的新 Key，请先添加"; msg.style.color="var(--bad)"; return; }
-  copyText(t, msg, document.getElementById("tokenCopyBtn"));
-}
-/* ---- 改密 ---- */
-function savePassword(){
-  const msg=document.getElementById("pwdMsg");
-  const oldp=document.getElementById("sOldPwd").value;
-  const p1=document.getElementById("sNewPwd").value;
-  const p2=document.getElementById("sNewPwd2").value;
-  if(!oldp||!p1){ msg.textContent="请填写当前密码和新密码"; msg.style.color="var(--bad)"; return; }
-  if(p1!==p2){ msg.textContent="两次输入的新密码不一致"; msg.style.color="var(--bad)"; return; }
-  if(p1.length<8){ msg.textContent="新密码至少 8 位"; msg.style.color="var(--bad)"; return; }
-  api("/password",{method:"POST",
-    body:JSON.stringify({old_password:oldp,new_password:p1})}).then(d=>{
-    if(d.ok){
-      msg.textContent="已修改 ✓ 密码已更新，下次登录请用新密码"; msg.style.color="var(--good)";
-      // 0.6.40：改密后不再整页跳登录页（页面层零拦截），只把界面切回未登录引导态；
-      // 用户自己点提示条上的「登录」才会离开本页。
-      renderGuestState("密码已修改，请用新密码重新登录；重新登录后本页会恢复显示你的记录。");
-    } else {
-      msg.textContent=d.error||"修改失败"; msg.style.color="var(--bad)";
-    }
-  });
-}
-/* ---- 管理员：用户管理 ---- */
-let userBinMode=false;
-function switchUserTab(bin){
-  userBinMode=!!bin;
-  document.getElementById("tabUsers").classList.toggle("primary",!userBinMode);
-  document.getElementById("tabBin").classList.toggle("primary",userBinMode);
-  document.getElementById("userBinHint").style.display=userBinMode?"":"none";
-  loadUsers();
-}
-function loadUsers(){
-  const msg=document.getElementById("userMsg");
-  msg.textContent="";
-  api("/users"+(userBinMode?"?bin=1":"")).then(d=>{
-    if(!d.ok){ msg.textContent=d.error||"加载失败"; return; }
-    const box=document.getElementById("userList");
-    const list=d.users||[];
-    if(!list.length){
-      box.innerHTML='<div class="st-hint">'+(userBinMode?"回收站是空的。":"还没有其他用户。")+'</div>';
-      return;
-    }
-    box.innerHTML=list.map(u=>{
-      const active=(u.is_active!==0 && u.is_active!==false);
-      if(userBinMode){
-        return `<div class="u-row" data-uid="${u.id}">
-          <span class="un">${esc(u.username)}</span>
-          <span class="badge off">回收站</span>
-          ${u.is_admin?'<span class="badge adm">管理员</span>':""}
-          <span class="um">${u.item_count||0} 条记录</span>
-          <span class="acts">
-            <button data-act="restore">恢复</button>
-            <button class="danger" data-act="purge" data-cnt="${u.item_count||0}">永久删除</button>
-          </span>
-        </div>`;
-      }
-      const badges=[
-        u.is_admin?'<span class="badge adm">管理员</span>':'',
-        active?'':'<span class="badge off">已停用</span>'
-      ].join(" ");
-      return `<div class="u-row" data-uid="${u.id}">
-        <span class="un">${esc(u.username)}</span>
-        ${badges}
-        <span class="um">${u.item_count||0} 条记录</span>
-        <span class="acts">
-          <button data-act="toggle" data-active="${active?1:0}">${active?"停用":"启用"}</button>
-          <button data-act="admin" data-admin="${u.is_admin?1:0}">${u.is_admin?"取消管理员":"设为管理员"}</button>
-          <button data-act="pwd">重置密码</button>
-          <button class="danger" data-act="del">移入回收站</button>
-        </span>
-      </div>`;
-    }).join("");
-    box.querySelectorAll("button[data-act]").forEach(b=>{
-      b.addEventListener("click",e=>{
-        e.stopPropagation();
-        const row=b.closest(".u-row");
-        const uid=+row.dataset.uid;
-        const uname=row.querySelector(".un").textContent;
-        const act=b.dataset.act;
-        if(act==="toggle"){
-          const next=b.dataset.active==="1"?false:true;
-          userAction("/api/users/active",{id:uid,active:next});
-        } else if(act==="admin"){
-          const next=b.dataset.admin==="1"?false:true;
-          userAction("/api/users/admin",{id:uid,admin:next});
-        } else if(act==="pwd"){
-          const np=prompt(`为「${uname}」设置新密码（至少8位，含字母/数字/符号两类）：`);
-          if(np) userAction("/api/users/password",{id:uid,new_password:np});
-        } else if(act==="del"){
-          if(confirm(`把用户「${uname}」移入回收站？\n\n数据会完整保留，可随时恢复；账号将无法登录。`)){
-            userAction("/api/users/delete",{id:uid});
-          }
-        } else if(act==="restore"){
-          userAction("/api/users/restore",{id:uid});
-        } else if(act==="purge"){
-          if(confirm(`永久删除用户「${uname}」及其 ${b.dataset.cnt||0} 条记录？\n\n⚠️ 这一步不可恢复，记录、扩展字段和图片文件都会被真正删除。`)){
-            userAction("/api/users/purge",{id:uid});
-          }
-        }
-      });
-    });
-  });
-}
-function userAction(path,body){
-  const msg=document.getElementById("userMsg");
-  api(path,{method:"POST",body:JSON.stringify(body)}).then(d=>{
-    if(d.ok){ msg.textContent="操作成功 ✓"; msg.style.color="var(--good)"; loadUsers(); }
-    else { msg.textContent=d.error||"操作失败"; msg.style.color="var(--bad)"; }
-  });
-}
 function logout(){
   // 0.7.2：页面内的退出入口已移除，退出统一走顶栏（/uni-nav.js → POST /api/logout）。
   // 这里保留函数是为了兼容可能的旧调用点；仍走同一服务端接口，绝不靠 JS 删 Cookie
@@ -1863,9 +1551,7 @@ function logout(){
     .catch(()=>{})
     .finally(()=>{
       // 0.6.40：退出后不再整页跳登录页，原地切到未登录引导态（页面本来就是公开可访问的）
-      const m=document.getElementById("settingsModal");
-      if(m) m.classList.remove("on");
-      ME_ID=null; ME_IS_ADMIN=false; ME_APIKEY="";
+      ME_ID=null; ME_IS_ADMIN=false;
       renderGuestState("已退出登录。页面和公开广场仍可浏览，登录后即可继续管理自己的记录。");
     });
 }
@@ -1932,7 +1618,6 @@ document.getElementById("addBtn").onclick=openAddModal;
   if(sb) sb.onclick=openSettings;
 })();
 document.getElementById("modalClose").onclick=()=>document.getElementById("itemModal").classList.remove("on");
-document.getElementById("settingsClose").onclick=()=>document.getElementById("settingsModal").classList.remove("on");
 document.getElementById("itemSave").onclick=submitItem;
 document.getElementById("fRatingClear").onclick=()=>setRating(0);
 /* 传图区：点击选择 + 拖拽上传 */
@@ -1970,20 +1655,7 @@ document.getElementById("reuseSearch").oninput=()=>renderReuseList();
   const lb=document.getElementById("logoutBtn");
   if(lb) lb.onclick=logout;
 })();
-document.getElementById("tokenCopyBtn").onclick=copyToken;
-document.getElementById("keyAddBtn").onclick=addKey;
-document.getElementById("pwdSaveBtn").onclick=savePassword;
 document.getElementById("fVisibility").onchange=syncShareNote;
-document.getElementById("tabUsers").onclick=()=>switchUserTab(false);
-document.getElementById("tabBin").onclick=()=>switchUserTab(true);
-document.getElementById("sAllowReg").onchange=e=>{
-  api("/settings",{method:"POST",
-    body:JSON.stringify({allow_register:e.target.checked?"1":"0"})}).then(d=>{
-    const msg=document.getElementById("userMsg");
-    if(d.ok){ msg.textContent="已保存 ✓"; msg.style.color="var(--good)"; }
-    else { msg.textContent=d.error||"保存失败"; msg.style.color="var(--bad)"; }
-  });
-};
 document.addEventListener("click",e=>{
   const ed=e.target.closest(".edit");
   if(ed){ e.stopPropagation(); openEditModal(+ed.dataset.id); }
@@ -2003,7 +1675,7 @@ function deletePurchase(pid,iid){
     else alert("删除失败："+(d.error||"未知错误"));
   }).catch(e=>alert("删除失败："+e.message));
 }
-[["itemModal","itemModal"],["settingsModal","settingsModal"]].forEach(([id])=>{
+[["itemModal","itemModal"]].forEach(([id])=>{
   document.getElementById(id).addEventListener("click",e=>{
     if(e.target.id===id) e.target.classList.remove("on");
   });
