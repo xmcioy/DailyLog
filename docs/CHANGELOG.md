@@ -5,6 +5,61 @@
 
 ---
 
+## 0.8.5（2026-12-31）
+
+**修登录 / 注册页布局错位；复盘「莫名其妙 502」的根因**
+
+### 一、登录页错位（Tab 与输入框挤在一起）
+
+根因在布局模型，不在样式细节：`login.html` 的 `body` 是
+`display:flex; align-items:center; justify-content:center`（flex 默认 `row`），
+而 `uni-nav.js` 用 `document.body.insertBefore(nav, document.body.firstChild)`
+把统一顶栏插成 body 第一个子元素。于是**顶栏和登录卡片变成两个并排的 flex item**，
+Tab、用户名框、密码框横向挤在一行，手机上整页错位。
+
+修复：
+
+- `body` 改成 `flex-direction: column`（顶栏在上，卡片在下方）
+- 卡片改 `margin: auto` 居中 —— column 布局下 `align-items` / `justify-content`
+  只会把卡片顶到最上面，不能用来居中单个卡片
+- 卡片 `max-width: calc(100vw - 32px)`，并加 `≤400px` 媒体查询收内边距，
+  避免 340px 固定宽度在 320~375px 屏上贴边
+- `register.html` 与登录页是同一套 CSS，同源问题一并修复
+
+验证（真实浏览器，CDP `Emulation.setDeviceMetricsOverride` 精确视口）：
+
+| 检查项 | 桌面 1280×800 | 手机 390×844 |
+|---|---|---|
+| 顶栏独立成行 | x=0 y=0 宽 1280 高 52 | x=0 y=0 宽 390 高 50 |
+| 与卡片重叠高度 | 0 | 0 |
+| 卡片水平居中 | 左右各 470 | 左右各 25 |
+| 横向溢出 | 无 | 无 |
+
+### 二、「莫名其妙 502」的根因
+
+`/opt/homebrew/etc/nginx/logs/error.log` 中本项目相关错误统计：
+
+| 类型 | 次数 | 说明 |
+|---|---|---|
+| `upstream prematurely closed connection` | 202 | 其中 **`GET /utility/data.js` 159 次** |
+| `connect() failed (Connection refused)` | 195 | 服务重启瞬间，无法避免 |
+| `auth request unexpected status: 502` | 45 | 已废弃的旧配置遗留，现行配置无 `auth_request` |
+| `client timed out` | 13 | — |
+
+**结论：502 不是网络问题，是 0.8.4 修的那个 bug 的另一个面。**
+`/utility/data.js` 因 MySQL 元组游标抛 `TypeError`，后端未写出任何响应就断开连接，
+nginx 记为 `upstream prematurely closed connection`，客户端看到的就是 502。
+DictCursor 修复后该路径不再崩溃，502 随之消失（0.8.4 之后仅剩服务重启瞬间的
+`Connection refused`）。
+
+### 待确认（未改动）
+
+`nginx.conf` 里 `error_log` 写了三条（同一文件，不同 level），每条错误被重复写入 6 次，
+error.log 已膨胀到 11 MB，排查时噪声很大。清理需要改全局 nginx 配置并 reload
+（会影响所有站点，不只是本项目），故留待确认后再动。
+
+---
+
 ## 0.8.4（2026-12-31）
 
 **修两个线上故障：MySQL 下水电费历史数据全空、点水电费莫名 501**

@@ -9,11 +9,19 @@
   body {
     font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
     min-height: 100vh;
-    display: flex; align-items: center; justify-content: center;
+    /* 0.8.5：uni-nav.js 会把统一顶栏插成 body 的第一个子元素。这里必须是
+       column —— 之前用默认的 row，顶栏与登录卡片变成两个并排的 flex item，
+       Tab、用户名、密码横向挤在一行，手机上整页错位。 */
+    display: flex;
+    flex-direction: column;
     background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
   }
   .card {
-    background: #fff; border-radius: 14px; padding: 40px 36px; width: 340px;
+    /* margin:auto 占据顶栏以下的剩余空间并居中。不能依赖 body 上的
+       align-items / justify-content —— column 布局下那两项只会把卡片顶到最上面。 */
+    margin: auto;
+    background: #fff; border-radius: 14px; padding: 40px 36px;
+    width: 340px; max-width: calc(100vw - 32px);
     box-shadow: 0 20px 50px rgba(0,0,0,.25);
   }
   .card h1 { font-size: 20px; color: #333; margin-bottom: 6px; }
@@ -36,6 +44,12 @@
   .err { color: #e53935; font-size: 13px; min-height: 18px; margin-top: 10px; text-align: center; }
   .alt { text-align: center; margin-top: 18px; font-size: 13px; color: #999; }
   .alt a { color: #667eea; text-decoration: none; font-weight: 600; }
+  /* 窄屏收一收内边距，避免 340px 卡片在 320~375px 屏上贴边 */
+  @media (max-width: 400px) {
+    .card { padding: 28px 20px; border-radius: 12px; }
+    .card h1 { font-size: 18px; }
+    .card p { margin-bottom: 20px; }
+  }
 </style>
 </head>
 <body>
