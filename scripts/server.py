@@ -4,7 +4,7 @@
 ShoppingLog 0.2 多用户 API 服务（本地常驻，仅监听 127.0.0.1，由 nginx 反代）
 
 鉴权（二选一）:
-  Cookie: shopping_token=<user.token>
+  Cookie: dailylog_token=<user.token>
   Authorization: Bearer <user.token>
 
 接口:

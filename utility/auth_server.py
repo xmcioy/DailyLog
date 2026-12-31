@@ -15,7 +15,7 @@
                      静态资源（js/css/图片）回 401 以免把登录页塞进 <img>
 
 认证通道（三条，全部指向统一 users 表）
-  - Cookie：``shopping_token``（主站签发，Path=/ 所以 /utility/ 自动带上）；
+  - Cookie：``dailylog_token``（用户体系进程签发，Path=/ 所以 /utility/ 自动带上）；
             兼容读取旧 ``ul_token``，登录态本身由主站 /api/me 校验
   - Bearer：主站 shoppinglog.mcp_apikeys 签发的长期 Key（全站唯一凭据源，
             购物记录与水电费共用同一把；本库不再自建 Key 表）
@@ -23,9 +23,9 @@
 
 凭据说明：
   - 仓库内不含任何真实密码；共享密钥走本地 auth_config.json / 环境变量
-  - 后端：SQLite 默认 / MySQL 可选（UL_BACKEND + 运行目录 db_config.json）
+  - 后端：MySQL 默认 / SQLite 可选（DAILYLOG_UTIL_BACKEND + 运行目录 db_config.json）
   - 路径：静态模板取自源码 site/（随仓库），运行时数据（data/、db、日志、配置）位于
-    运行目录 APP_DIR（UL_APP_DIR 优先 → UL_ROOT → 仓库根）
+    运行目录 APP_DIR（DAILYLOG_UTIL_DIR 优先 → UL_APP_DIR → UL_ROOT → 仓库根）
 会话 token 只由主站签发并存储（Cookie 携带），本库不做持久化；
 0.8.7 起本地 api_tokens / mcp_apikeys 两张表已下线，user_id 与统一 user_users.id 对齐
 """
@@ -53,7 +53,8 @@ import shared.http as shared_http        # noqa: E402  0.8.0 公共层：响应 
 import shared.mcp_core as shared_mcp     # noqa: E402  0.8.0 公共层：MCP 协议层
 
 APP_DIR = db_backend.resolve_app_dir()
-DB_PATH = os.environ.get("UL_DB", str(APP_DIR / "data" / "utility.db"))
+DB_PATH = (os.environ.get("DAILYLOG_UTIL_DB") or os.environ.get("UL_DB")
+           or str(APP_DIR / "data" / "utility.db"))
 ROOT = Path(__file__).resolve().parent / "site"   # 源码静态模板（随仓库）
 SCRIPTS = str(Path(__file__).resolve().parent / "scripts")
 sys.path.insert(0, SCRIPTS)  # 幂等
@@ -72,7 +73,8 @@ SESSION_LIFE = 180 * 24 * 3600
 
 # 本站对外暴露的路径前缀（nginx：/utility/ → 127.0.0.1:8099/）。
 # 进程内的重定向目标必须带上它，否则浏览器会被送到主站的根路径。
-PUBLIC_PREFIX = (os.environ.get("UL_PUBLIC_PREFIX") or "/utility").rstrip("/")
+PUBLIC_PREFIX = (os.environ.get("DAILYLOG_UTIL_PREFIX") or os.environ.get("UL_PUBLIC_PREFIX")
+                 or "/utility").rstrip("/")
 
 _lock = threading.Lock()
 
@@ -212,7 +214,7 @@ ERR_INVALID_APIKEY = (
 
 
 def auth_from_cookie(headers):
-    """Cookie 通道：优先统一 ``shopping_token``，其次兼容旧 ``ul_token``。
+    """Cookie 通道：优先统一 ``dailylog_token``，其次兼容旧 ``shopping_token``/``ul_token``。
 
     统一后 Cookie 由主站签发/校验，因此会话 token 必须先交给 ShoppingLog
     ``/api/me`` 验一遍（走 unified_auth 的 60s 缓存）。0.8.7 起本地不再保存会话副本，
@@ -1097,7 +1099,7 @@ if __name__ == "__main__":
     wait_for_db()
     ensure_auth_tables()
     # 端口可用 UL_AUTH_PORT 覆盖（跨平台部署常见：Windows/服务器上 8099 可能被占用）
-    port = int(os.environ.get("UL_AUTH_PORT") or 8099)
+    port = int(os.environ.get("DAILYLOG_UTIL_PORT") or os.environ.get("UL_AUTH_PORT") or 8099)
     server = UtilityHTTPServer(("127.0.0.1", port), Handler)
     # 版本号单一来源：scripts/utility.py 的 __version__（0.5.2 起，避免多处各写各的）
     print(f"UtilityLog auth gateway ({__version__}, backend={db_backend.get_backend()}) "

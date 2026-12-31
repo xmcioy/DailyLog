@@ -1167,7 +1167,7 @@ def t_logout(s):
     code, headers, d = s.req_full("POST", "/api/logout", {}, tok)
     assert_eq(code, 200, "退出应成功")
     cookie = headers.get("Set-Cookie") or headers.get("set-cookie") or ""
-    assert_true("shopping_token=" in cookie, f"应下发清除 Cookie 的响应头，实际: {cookie!r}")
+    assert_true("dailylog_token=" in cookie, f"应下发清除 Cookie 的响应头，实际: {cookie!r}")
     assert_true("Max-Age=0" in cookie, f"Cookie 应过期，实际: {cookie!r}")
     assert_true("HttpOnly" in cookie, "清除时也要保持 HttpOnly 属性")
     # 退出不作废 API Token（CLI/skill 仍在用）

@@ -32,9 +32,12 @@ import uuid
 # --------------------------------------------------------------------------
 # 常量
 # --------------------------------------------------------------------------
-COOKIE_NAME = "shopping_token"
-# 历史遗留：0.6.x 及以前 UtilityLog 用自己的会话 Cookie，0.7.0 统一后仅用于清理
-LEGACY_COOKIE_NAMES = ("ul_token",)
+# DailyLog 统一会话 Cookie（0.9.0 起）。
+# 历史名只用于读取过渡与清理，不再新签发：
+#   shopping_token 0.8.x 及以前的购物/水电费共用名
+#   ul_token       0.6.x 及以前 UtilityLog 自己的会话名
+COOKIE_NAME = "dailylog_token"
+LEGACY_COOKIE_NAMES = ("shopping_token", "ul_token")
 COOKIE_MAX_AGE = 15552000   # 180 天
 TOKEN_BYTES = 32
 SESSION_LIFE = 15552000     # 与 COOKIE_MAX_AGE 对齐（本地会话记录的有效期）

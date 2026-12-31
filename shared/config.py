@@ -75,7 +75,7 @@ def env_int(*names, default):
 # --------------------------------------------------------------------------
 def shopping_root():
     """运行目录：SHOPLOG_ROOT > 仓库根。数据、配置、图片都在这里。"""
-    return Path(env_str("SHOPLOG_ROOT", default=str(REPO_ROOT)))
+    return Path(env_str("DAILYLOG_ROOT", "SHOPLOG_ROOT", default=str(REPO_ROOT)))
 
 
 class ShoppingSettings:
@@ -101,18 +101,19 @@ class ShoppingSettings:
     @cached_property
     def engine(self):
         """sqlite / mysql。优先级：SHOPLOG_DB_ENGINE > db.engine > sqlite。"""
-        engine = env_str("SHOPLOG_DB_ENGINE", default=str(self.db_cfg.get("engine") or "sqlite")).lower()
+        engine = env_str("DAILYLOG_DB_ENGINE", "SHOPLOG_DB_ENGINE",
+                         default=str(self.db_cfg.get("engine") or "sqlite")).lower()
         return engine if engine in ("sqlite", "mysql") else "sqlite"
 
     def mysql_kwargs(self):
         """pymysql.connect 关键字（环境变量 > 配置文件 > 默认值）。"""
         env_map = {
-            "host": "SHOPLOG_DB_HOST",
-            "port": "SHOPLOG_DB_PORT",
-            "user": "SHOPLOG_DB_USER",
-            "password": "SHOPLOG_DB_PASSWORD",
-            "database": "SHOPLOG_DB_DATABASE",
-            "charset": "SHOPLOG_DB_CHARSET",
+            "host": "DAILYLOG_DB_HOST",
+            "port": "DAILYLOG_DB_PORT",
+            "user": "DAILYLOG_DB_USER",
+            "password": "DAILYLOG_DB_PASSWORD",
+            "database": "DAILYLOG_DB_DATABASE",
+            "charset": "DAILYLOG_DB_CHARSET",
         }
 
         def pick(key, default=None):
@@ -138,7 +139,7 @@ class ShoppingSettings:
     @cached_property
     def internal_token(self):
         """回环互通共享密钥：SHOPLOG_INTERNAL_TOKEN > internal_auth_token。未配置=通道关闭。"""
-        return env_str("SHOPLOG_INTERNAL_TOKEN",
+        return env_str("DAILYLOG_INTERNAL_TOKEN", "SHOPLOG_INTERNAL_TOKEN",
                        default=str(self.raw.get("internal_auth_token") or "").strip())
 
     @property
@@ -155,8 +156,8 @@ class ShoppingSettings:
 # 水电费侧（UtilityLog）
 # --------------------------------------------------------------------------
 def utility_app_dir():
-    """运行目录：UL_APP_DIR > UL_ROOT > 仓库 utility/。"""
-    env = env_str("UL_APP_DIR", "UL_ROOT")
+    """运行目录：DAILYLOG_UTIL_DIR > UL_APP_DIR > UL_ROOT > 仓库 utility/。"""
+    env = env_str("DAILYLOG_UTIL_DIR", "UL_APP_DIR", "UL_ROOT")
     return Path(env) if env else (REPO_ROOT / "utility")
 
 
@@ -169,11 +170,13 @@ class UtilitySettings:
     # ---- 文件定位 ----
     @property
     def db_config_path(self):
-        return Path(env_str("UL_DB_CONFIG", default=str(self.app_dir / "db_config.json")))
+        return Path(env_str("DAILYLOG_UTIL_DB_CONFIG", "UL_DB_CONFIG",
+                            default=str(self.app_dir / "db_config.json")))
 
     @property
     def auth_config_path(self):
-        return Path(env_str("UL_AUTH_CONFIG", default=str(self.app_dir / "auth_config.json")))
+        return Path(env_str("DAILYLOG_UTIL_AUTH_CONFIG", "UL_AUTH_CONFIG",
+                            default=str(self.app_dir / "auth_config.json")))
 
     @cached_property
     def db_raw(self):
@@ -186,8 +189,8 @@ class UtilitySettings:
     # ---- 数据库 ----
     @cached_property
     def backend(self):
-        """UL_BACKEND > db_config.backend > db_config.mysql.backend > sqlite（0.6.0 修过的优先级）。"""
-        env = env_str("UL_BACKEND").lower()
+        """DAILYLOG_UTIL_BACKEND > UL_BACKEND > db_config.backend > ... > sqlite。"""
+        env = env_str("DAILYLOG_UTIL_BACKEND", "UL_BACKEND").lower()
         if env in ("sqlite", "mysql"):
             return env
         raw = self.db_raw.get("backend")
@@ -215,24 +218,26 @@ class UtilitySettings:
 
     @property
     def db_path(self):
-        return Path(env_str("UL_DB", default=str(self.app_dir / "data" / "utility.db")))
+        return Path(env_str("DAILYLOG_UTIL_DB", "UL_DB",
+                            default=str(self.app_dir / "data" / "utility.db")))
 
     # ---- 与主站互通 ----
     @cached_property
     def shoplog_base(self):
-        """ShoppingLog API 根地址：UL_SHOPLOG_AUTH_BASE > shoplog.base > auth_base > 默认。"""
-        v = env_str("UL_SHOPLOG_AUTH_BASE")
+        """用户体系 API 根地址：DAILYLOG_AUTH_BASE > UL_SHOPLOG_AUTH_BASE >
+        auth_config.shoplog.base > auth_config.auth_base > 默认 8786（dailylog-auth）。"""
+        v = env_str("DAILYLOG_AUTH_BASE", "UL_SHOPLOG_AUTH_BASE")
         if v:
             return v.rstrip("/")
         nested = self.auth_raw.get("shoplog")
         cfg = nested if isinstance(nested, dict) else {}
         v = str(cfg.get("base") or self.auth_raw.get("auth_base") or "").strip()
-        return (v or "http://127.0.0.1:8787").rstrip("/")
+        return (v or "http://127.0.0.1:8786").rstrip("/")
 
     @cached_property
     def internal_token(self):
-        """回环共享密钥：UL_INTERNAL_AUTH_TOKEN > shoplog.internal_token > internal_token。"""
-        v = env_str("UL_INTERNAL_AUTH_TOKEN")
+        """回环共享密钥：DAILYLOG_INTERNAL_TOKEN > UL_INTERNAL_AUTH_TOKEN > 配置文件。"""
+        v = env_str("DAILYLOG_INTERNAL_TOKEN", "UL_INTERNAL_AUTH_TOKEN")
         if v:
             return v
         nested = self.auth_raw.get("shoplog")

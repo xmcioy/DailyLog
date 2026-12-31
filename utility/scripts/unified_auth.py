@@ -15,7 +15,7 @@ UtilityLog 不再持有登录凭据，也不再提供注册/登录页面。
 风险远大于收益。两个进程本来就跑在同一台机器的回环地址上（8787 / 8099），
 所以把「校验身份」委托给 ShoppingLog 自己完成，它查自己的 users 表：
 
-* 会话 token：``GET {base}/api/me`` + ``Cookie: shopping_token=<token>``
+* 会话 token：``GET {base}/api/me`` + ``Cookie: dailylog_token=<token>``
 * 用户名密码（Basic 兼容通道）：``POST {base}/api/auth/verify-password``，
   仅接受回环地址 + 共享密钥 ``X-Internal-Token``
 
@@ -46,7 +46,8 @@ import db_backend
 
 # ---------------------------------------------------------------- 配置
 
-DEFAULT_SHOPPING_BASE = "http://127.0.0.1:8787"
+# 用户体系进程（dailylog-auth）地址；8787 是业务进程（dailylog-shop），不再直连它
+DEFAULT_SHOPPING_BASE = "http://127.0.0.1:8786"
 TIMEOUT = 5.0
 POSITIVE_TTL = 60.0     # 认证成功缓存（秒）
 NEGATIVE_TTL = 10.0     # 认证失败缓存（秒）
@@ -56,7 +57,7 @@ ERR_AUTH_SOURCE = "登录态由 ShoppingLog 统一提供，请访问 /login.html
 
 
 def _auth_config_path():
-    p = os.environ.get("UL_AUTH_CONFIG")
+    p = os.environ.get("DAILYLOG_UTIL_AUTH_CONFIG") or os.environ.get("UL_AUTH_CONFIG")
     if p:
         return Path(p)
     return db_backend.resolve_app_dir() / "auth_config.json"
@@ -77,7 +78,7 @@ def shopping_base():
     ``auth_base``（deploy.sh 早期 write_auth_config 写的）。两种都认，避免部署
     脚本与运行时读法不一致导致「配了却读不到」。
     """
-    v = (os.environ.get("UL_SHOPLOG_AUTH_BASE") or "").strip()
+    v = (os.environ.get("DAILYLOG_AUTH_BASE") or os.environ.get("UL_SHOPLOG_AUTH_BASE") or "").strip()
     if v:
         return v.rstrip("/")
     raw = _auth_config()
@@ -91,7 +92,7 @@ def internal_token():
 
     同样兼容嵌套 ``shoplog.internal_token`` 与顶层 ``internal_token``。
     """
-    v = (os.environ.get("UL_INTERNAL_AUTH_TOKEN") or "").strip()
+    v = (os.environ.get("DAILYLOG_INTERNAL_TOKEN") or os.environ.get("UL_INTERNAL_AUTH_TOKEN") or "").strip()
     if v:
         return v
     raw = _auth_config()
@@ -247,7 +248,7 @@ def verify_session(token):
         return val
     status, obj = _request_json(
         shopping_base() + "/api/me",
-        headers={"Cookie": f"shopping_token={token}"},
+        headers={"Cookie": f"dailylog_token={token}"},
     )
     if status == 200:
         user = _norm_user(obj if isinstance(obj, dict) else None)
