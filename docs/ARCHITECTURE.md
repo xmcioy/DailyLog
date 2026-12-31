@@ -1,14 +1,3 @@
----
-AIGC:
-    Label: "1"
-    ContentProducer: 001191440300708461136T1XGW3
-    ProduceID: 5c462fda08d022c3bf06f0c7c13f492d_1e6965fb045611f292fc5254008d8a86
-    ReservedCode1: GCqMziKENzlKTZAJoX2GeVG3L1QJFHSUgzoUToTxuo32vdkuKYRhgzi6DpOGWIdihb5S00pIU/zqsNLEHiiIL43/xfz0FMj1Z5GWfLKfzX1w/KFKBVHFJ/mw5sVMxA7bRh2H0rMB1gE5JoV/GMEI/suT4i9qKT86FtOoHLfb1SYb5INuzPLvAmfPeCI=
-    ContentPropagator: 001191440300708461136T1XGW3
-    PropagateID: 5c462fda08d022c3bf06f0c7c13f492d_1e6965fb045611f292fc5254008d8a86
-    ReservedCode2: GCqMziKENzlKTZAJoX2GeVG3L1QJFHSUgzoUToTxuo32vdkuKYRhgzi6DpOGWIdihb5S00pIU/zqsNLEHiiIL43/xfz0FMj1Z5GWfLKfzX1w/KFKBVHFJ/mw5sVMxA7bRh2H0rMB1gE5JoV/GMEI/suT4i9qKT86FtOoHLfb1SYb5INuzPLvAmfPeCI=
----
-
 # 架构说明（0.8.0）
 
 一个站点、两个 Tab、两个进程、两个库，**共用一套公共层**。
@@ -178,4 +167,3 @@ dailylog-shop / dailylog-util ──(127.0.0.1)──► dailylog-auth:8786
 `test_mcp_protocol.py` 是 0.8.0 的护栏：它断言两侧在 `unknown_tool_code` / `notification_by_absent_id` /
 `echo_client_protocol` / 异常文案上的历史差异**保持原样**，同时断言两组工具名不冲突。
 以后谁想"顺手统一"这些差异，会先被测试拦住。
-*（内容由AI生成，仅供参考）*

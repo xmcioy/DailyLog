@@ -1,14 +1,3 @@
----
-AIGC:
-    Label: "1"
-    ContentProducer: 001191440300708461136T1XGW3
-    ProduceID: 5c462fda08d022c3bf06f0c7c13f492d_1f2b2e9c045611f292fc5254008d8a86
-    ReservedCode1: 9Ybn/murr/oEGYUrlYMlzYvC9aX/iTLTqBkbVmIgTKm0Lwq6/7QdIxSk/9x/W484NhT0b7uLjNtSIP+G1l3kG+xjKiUaRKKn7ng0z+3KG+oL+RF6FRLMqCgaiQvO7pmZi0pPWjZQ44zqHl2OAwo1kQGV4xfgTQVJtDq7dyb5H5WMgDCIREfFNys4BZo=
-    ContentPropagator: 001191440300708461136T1XGW3
-    PropagateID: 5c462fda08d022c3bf06f0c7c13f492d_1f2b2e9c045611f292fc5254008d8a86
-    ReservedCode2: 9Ybn/murr/oEGYUrlYMlzYvC9aX/iTLTqBkbVmIgTKm0Lwq6/7QdIxSk/9x/W484NhT0b7uLjNtSIP+G1l3kG+xjKiUaRKKn7ng0z+3KG+oL+RF6FRLMqCgaiQvO7pmZi0pPWjZQ44zqHl2OAwo1kQGV4xfgTQVJtDq7dyb5H5WMgDCIREfFNys4BZo=
----
-
 # MCP 接入说明（0.8.0 合并版）
 
 一句话：**一个 URL、一把 Key**。两个端点共用同一套凭据、同一份协议实现，只是暴露的工具组不同。
@@ -210,4 +199,3 @@ bash scripts/status.sh          # 含四端点 MCP 冒烟（无 Key 时验 401�
 | 302 跳登录页 | 请求打到了页面路由（`GET` 而非 `POST`，或路径写错） |
 | 405 | 用 `GET` 打了 MCP 端点（MCP 只接受 `POST`） |
 | 工具报「未知工具」 | 端点挂错了：购物工具在 `/api/mcp`，账单工具在 `/utility/api/mcp` |
-*（内容由AI生成，仅供参考）*

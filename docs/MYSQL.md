@@ -1,14 +1,3 @@
----
-AIGC:
-    Label: "1"
-    ContentProducer: 001191440300708461136T1XGW3
-    ProduceID: 5c462fda08d022c3bf06f0c7c13f492d_436d6215cf9111f1acb8525400638852
-    ReservedCode1: iZW+9zkq9enjYsEebQjRaawt2WadnBOSKJzcvEkM/IBhSN5LZKVb3DTAPOGUndvC0DSzlF4mN22O0WJjn6sOAi3DmgHuX6Jdk1TjPqIdaX3coWbEyigctY5NgQa2gE3dFfNaSpykNB5oRzXPEa65LAlfodl+tiLjs/IOnh4t3/FMKiM5QcaZ0u5UGYk=
-    ContentPropagator: 001191440300708461136T1XGW3
-    PropagateID: 5c462fda08d022c3bf06f0c7c13f492d_436d6215cf9111f1acb8525400638852
-    ReservedCode2: iZW+9zkq9enjYsEebQjRaawt2WadnBOSKJzcvEkM/IBhSN5LZKVb3DTAPOGUndvC0DSzlF4mN22O0WJjn6sOAi3DmgHuX6Jdk1TjPqIdaX3coWbEyigctY5NgQa2gE3dFfNaSpykNB5oRzXPEa65LAlfodl+tiLjs/IOnh4t3/FMKiM5QcaZ0u5UGYk=
----
-
 # DailyLog MySQL 部署手册（0.8.x）
 
 0.8.10 起从「两库两账号」改为**单库 `dailylog` + 表前缀隔离**，SQLite 仍是默认后端。
@@ -131,4 +120,3 @@ python3 utility/scripts/migrate_unified_users.py            # 真跑，先自动
 - `docs/schema.sql` 为双引擎通用版：被索引/主键的文本列用 `VARCHAR`，`settings.key` 因保留字改为 `skey`。
 - 强制 `utf8mb4` 连接，支持中文与 emoji。
 - 测试覆盖两条后端：SQLite 跑逻辑，MySQL 实测跑类型与 `DictCursor`（0.8.0 曾因只测 SQLite 在线上炸过类型转换）。
-*（内容由AI生成，仅供参考）*

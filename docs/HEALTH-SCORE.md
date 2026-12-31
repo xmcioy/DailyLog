@@ -1,14 +1,3 @@
----
-AIGC:
-    Label: "1"
-    ContentProducer: 001191440300708461136T1XGW3
-    ProduceID: 5c462fda08d022c3bf06f0c7c13f492d_fffa23f5e74f11f19db6525400638852
-    ReservedCode1: 1nuIVY1j+UrfnUGBUkFqVneFw1o6WyvuHSArm3UIV8LcTdeqC/HcgMYImPcOxb0eV60/n/9F9JlFU29nV1FXnUhL2OJw8lXXLETIwnqr9DLFfb+ghI+zrAaE5r/hGwh8PPQRrOooKkj2VBrJ+QAJFmCeoE4E6tC3NHL4fwGbfnuyt/3TZW6TrvAQypY=
-    ContentPropagator: 001191440300708461136T1XGW3
-    PropagateID: 5c462fda08d022c3bf06f0c7c13f492d_fffa23f5e74f11f19db6525400638852
-    ReservedCode2: 1nuIVY1j+UrfnUGBUkFqVneFw1o6WyvuHSArm3UIV8LcTdeqC/HcgMYImPcOxb0eV60/n/9F9JlFU29nV1FXnUhL2OJw8lXXLETIwnqr9DLFfb+ghI+zrAaE5r/hGwh8PPQRrOooKkj2VBrJ+QAJFmCeoE4E6tC3NHL4fwGbfnuyt/3TZW6TrvAQypY=
----
-
 # ShoppingLog 健康打分体系（v2）
 
 > 实现：`scripts/health_score.py`（唯一权威实现，服务端与离线重算共用）
@@ -197,4 +186,3 @@ score = 0.55 × S（成分安全）+ 0.25 × B（温和功效）+ 0.20 × C（�
 2. **配料表质量决定上限**：OCR/手录残缺（如「…等」）会低估扣分；这类商品应补全配料后重算。
 3. **不评价营养之外的维度**：价格、口味、个人耐受（如乳糖不耐）、食用场景均不参与。
 4. **D 档稀有**：v2 下多数商品落在 B/C，说明「需注意」确实只留给同时踩多条硬伤的商品，不是档位设计问题。
-*（内容由AI生成，仅供参考）*

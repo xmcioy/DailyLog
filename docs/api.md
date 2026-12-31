@@ -1,14 +1,3 @@
----
-AIGC:
-    Label: "1"
-    ContentProducer: 001191440300708461136T1XGW3
-    ProduceID: 5c462fda08d022c3bf06f0c7c13f492d_e465bd46cf9a11f1acb8525400638852
-    ReservedCode1: KskV/XUctttPpuOPZJG1ePQWuB7fPZxiC/WU0uw1PNyrLyaqF/FBVLGTED8wMqU+xzte2jmPlvXRpsgblvacl38+X64/5Ciepei1WTB0i97ocFDRQ4C9DTzCuPXDRfsn0teCDU1Ab7yyFSlyUrmo6uEJ5mqCuFI8KZ5+m0EQYc9fBw/1kdsRW1Wx9s8=
-    ContentPropagator: 001191440300708461136T1XGW3
-    PropagateID: 5c462fda08d022c3bf06f0c7c13f492d_e465bd46cf9a11f1acb8525400638852
-    ReservedCode2: KskV/XUctttPpuOPZJG1ePQWuB7fPZxiC/WU0uw1PNyrLyaqF/FBVLGTED8wMqU+xzte2jmPlvXRpsgblvacl38+X64/5Ciepei1WTB0i97ocFDRQ4C9DTzCuPXDRfsn0teCDU1Ab7yyFSlyUrmo6uEJ5mqCuFI8KZ5+m0EQYc9fBw/1kdsRW1Wx9s8=
----
-
 # ShoppingLog HTTP API 设计（v0.2）
 
 ## 1. 基础约定
@@ -384,7 +373,7 @@ POST /api/users/purge   {"id": 5}   → 200 {"ok": true, "purged": true, "images
 请求: {"system": {"allow_register": "1"}}
 200 {"ok": true, …脱敏回显…}
 ```
-*（内容由AI生成，仅供参考）*
+
 
 ### MCP API Key 管理（/api/apikeys，0.6.35）
 

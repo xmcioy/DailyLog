@@ -1,14 +1,3 @@
----
-AIGC:
-    Label: "1"
-    ContentProducer: 001191440300708461136T1XGW3
-    ProduceID: 5c462fda08d022c3bf06f0c7c13f492d_e5212422cf9a11f1acb8525400638852
-    ReservedCode1: 6JT0k82drm5utqkM+Y8hHMIoRY/oML/eZrojDMakqjV42JwhTjU9P1vZpIWEV6ShuDUz1KY+O9/maVyeQtSjTYZny0S9HfGYfoC3SwvAI7s1xQMx0kIVyOoyKfflz2suOaAl3PK/dHxUBtWeqiR4zZwqwzA2X6N1Ia6KoigEubelJRi1DGKrLPw1VhA=
-    ContentPropagator: 001191440300708461136T1XGW3
-    PropagateID: 5c462fda08d022c3bf06f0c7c13f492d_e5212422cf9a11f1acb8525400638852
-    ReservedCode2: 6JT0k82drm5utqkM+Y8hHMIoRY/oML/eZrojDMakqjV42JwhTjU9P1vZpIWEV6ShuDUz1KY+O9/maVyeQtSjTYZny0S9HfGYfoC3SwvAI7s1xQMx0kIVyOoyKfflz2suOaAl3PK/dHxUBtWeqiR4zZwqwzA2X6N1Ia6KoigEubelJRi1DGKrLPw1VhA=
----
-
 # ShoppingLog 表结构设计（v0.2）
 
 ## 1. 设计原则
@@ -128,4 +117,3 @@ AIGC:
    - MySQL：`mysql -h<host> -P<port> -u<user> -p <database> < docs/schema.sql`
 
 > 注意：MySQL 仅建表不建库/不建用户，库与用户需先就绪（见 `docs/MYSQL.md` 或 `bash scripts/deploy.sh --init-db`）。
-*（内容由AI生成，仅供参考）*
