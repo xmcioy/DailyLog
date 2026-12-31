@@ -1367,6 +1367,21 @@ class Handler(BaseHTTPRequestHandler):
     def do_TRACE(self):
         http_util.send_method_not_allowed(self)
 
+    def __getattr__(self, name):
+        """任意未实现的方法（CONNECT / PROPFIND / 自定义）一律 405，绝不再回 501。
+
+        ``BaseHTTPRequestHandler.handle_one_request`` 用 ``hasattr(self, 'do_XXX')``
+        决定路由，缺失时直接 ``send_error(501)``。显式列出常见方法还不够——
+        这里兜一层，让「501 Not Implemented」在本服务里结构上不可能出现。
+        只拦 ``do_`` 前缀，其余属性访问照旧抛 AttributeError，不影响正常逻辑。
+        """
+        if name.startswith("do_"):
+            return self._not_allowed
+        raise AttributeError(name)
+
+    def _not_allowed(self):
+        http_util.send_method_not_allowed(self)
+
     # ---------------- HEAD ----------------
     def do_HEAD(self):
         """HEAD 与 GET 同一套路由，只是不写响应体（0.8.0 修：此前直接 501）。

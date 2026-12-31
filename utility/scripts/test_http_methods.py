@@ -68,6 +68,38 @@ def call(base, method, path="/"):
         return None, {"error": str(e)}
 
 
+def raw_status(base, method, path="/"):
+    """用原始 socket 发任意方法，返回 (状态码, 响应头文本)。
+
+    urllib 对 CONNECT 等方法有自己的处理，测不到服务端真实行为，所以这里手写报文。
+    """
+    host_port = base.replace("http://", "").split(":")
+    host, port = host_port[0], int(host_port[1])
+    try:
+        conn = socket.create_connection((host, port), timeout=5)
+    except Exception as e:
+        return None, str(e)
+    try:
+        req = (f"{method} {path} HTTP/1.1\r\nHost: {host}\r\n"
+               f"Connection: close\r\n\r\n")
+        conn.sendall(req.encode())
+        data = b""
+        while b"\r\n\r\n" not in data and len(data) < 4096:
+            chunk = conn.recv(1024)
+            if not chunk:
+                break
+            data += chunk
+    except Exception as e:
+        return None, str(e)
+    finally:
+        conn.close()
+    text = data.decode("latin-1", "replace")
+    first = text.split("\r\n", 1)[0]
+    parts = first.split()
+    code = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else None
+    return code, text
+
+
 def wait_up(base, probe="/", tries=150):
     for _ in range(tries):
         code, _ = call(base, "GET", probe)
@@ -97,6 +129,12 @@ def probe_methods(label, base, path="/"):
 
     code, _ = call(base, "HEAD", path)
     check(f"{label} HEAD 不是 501", code != 501, f"实际 {code}")
+
+    # 兜底层：任何未列举的方法（WebDAV / 代理 / 自定义前缀）都不能再 501
+    for m in ("PROPFIND", "CONNECT", "FOOBAR"):
+        code, detail = raw_status(base, m, path)
+        check(f"{label} {m} 不是 501", code != 501, f"实际 {code}")
+        check(f"{label} {m} -> 405", code == 405, f"实际 {code}")
 
 
 def main():

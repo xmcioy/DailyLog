@@ -53,6 +53,11 @@ MySQL 分支从未被覆盖。属典型「双后端只有一侧被测」的结�
 
 本站同源、无跨域需求，因此不带 `Access-Control-Allow-*`。
 
+另外给两个 Handler 加了 `do_` 前缀兜底：`BaseHTTPRequestHandler.handle_one_request`
+用 `hasattr(self, 'do_XXX')` 决定路由、缺失即 `send_error(501)`，显式列举永远列不全
+（WebDAV 的 PROPFIND、代理的 CONNECT、各种自定义前缀）。现在任何未实现方法一律落到
+`405 + Allow`，**501 在本服务里结构上不可能再出现**。
+
 ### 测试
 
 - 新增 `utility/scripts/test_http_methods.py`：起两个真实服务（独立临时目录 / SQLite，不碰生产库），
