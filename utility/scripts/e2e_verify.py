@@ -212,8 +212,8 @@ def cleanup():
             ]:
                 subprocess.run([mysql, "-h" + str(cfg.get("host", "127.0.0.1")),
                                 "-P" + str(cfg.get("port", 9306)),
-                                "-u" + str(cfg.get("user", "ul_app")),
-                                str(cfg.get("database", "utilitylog")),
+                                "-u" + str(cfg.get("user", "dailylog_util")),
+                                str(cfg.get("database", "dailylog")),
                                 "-e", sql], env=e, capture_output=True, text=True)
             return
     except Exception as ex:

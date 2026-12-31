@@ -126,7 +126,7 @@ class ShoppingSettings:
             "host": pick("host", "127.0.0.1"),
             "user": pick("user", "root"),
             "password": pick("password", ""),
-            "database": pick("database", "shoppinglog"),
+            "database": pick("database", "dailylog"),
             "charset": pick("charset", "utf8mb4"),
             "autocommit": False,
         }
@@ -212,7 +212,7 @@ class UtilitySettings:
             "port": int(mysql.get("port", 3306)),
             "user": mysql["user"],
             "password": mysql["password"],
-            "database": mysql.get("database", "utilitylog"),
+            "database": mysql.get("database", "dailylog"),
             "charset": mysql.get("charset", "utf8mb4"),
         }
 

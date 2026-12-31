@@ -47,7 +47,7 @@ REPO = os.environ.get("UL_REPO_DIR") or os.path.dirname(HERE)
 PORT = int(os.environ.get("UL_AUTH_PORT", "8099"))
 NGINX_PORT = int(os.environ.get("UL_NGINX_PORT", "8089"))
 APP_DIR = os.environ.get("UL_APP_DIR") or os.path.join(
-    os.path.expanduser("~"), "myapp", "utilitylog")
+    os.path.expanduser("~"), "myapp", "dailylog", "util")
 SERVICE_MODE = os.environ.get("UL_SERVICE", "auto")
 
 # 同步到运行目录时排除的内容（运行数据 / 凭据 / 本机协作文件）

@@ -17,7 +17,7 @@ from pathlib import Path
 
 import shop  # 复用 NUTRI_ALIAS / parse_nutrition
 
-APP_DEFAULT = Path(os.environ.get("SHOPLOG_APP", Path.home() / "myapp" / "shoppinglog"))
+APP_DEFAULT = Path(os.environ.get("SHOPLOG_APP", Path.home() / "myapp" / "dailylog" / "shop"))
 OCR_BIN_NAME = "ocr_vision"
 
 # 广告/无关行过滤词（不参与名称猜测）
