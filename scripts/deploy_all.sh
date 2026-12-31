@@ -34,7 +34,9 @@ SRC="$(cd "$_SELF_DIR/.." && pwd)"
 . "$SRC/shared/deploy_common.sh"
 DC_TAG="deploy-all"
 
-APP="${SHOPLOG_APP:-$HOME/myapp/shoppinglog}"
+APP="${SHOPLOG_APP:-$HOME/myapp/dailylog/shop}"
+APP_AUTH="${DAILYLOG_AUTH_APP:-$HOME/myapp/dailylog/auth}"
+APP_UTIL="${UL_APP:-$HOME/myapp/dailylog/util}"
 SHOP_PORT="${SHOPLOG_PORT:-8787}"
 UTIL_PORT="${UL_AUTH_PORT:-8099}"
 WEB_PORT="${SHOPLOG_WEB_PORT:-8088}"
@@ -61,7 +63,7 @@ done
 sup_mode="$(dc_sup_mode)"
 dc_log "源码: $SRC"
 dc_log "源码版本: ${EXPECT_V:-<缺失>}"
-dc_log "托管方式: supervisord=${sup_mode}（shoppinglog=$(dc_sup_prog_state shoppinglog || true) utilitylog=$(dc_sup_prog_state utilitylog || true)）"
+dc_log "托管方式: supervisord=${sup_mode}（dailylog-auth=$(dc_sup_prog_state dailylog-auth || true) dailylog-shop=$(dc_sup_prog_state dailylog-shop || true) dailylog-util=$(dc_sup_prog_state dailylog-util || true)）"
 case "$sup_mode" in
   alive) ;;
   dead)  dc_warn "supervisord 配置存在但进程没在跑：两个 deploy.sh 会回退到 launchd / 独立进程" ;;
@@ -161,6 +163,22 @@ fi
 if dc_port_listening "$WEB_PORT"; then
   mcp_probe "http://127.0.0.1:${WEB_PORT}/api/mcp" "购物侧单入口"
   [ "$SKIP_UTILITY" = "0" ] && mcp_probe "http://127.0.0.1:${WEB_PORT}/utility/api/mcp" "账单侧单入口"
+fi
+
+# ---------- 6. 数据库授权自检：按前缀逐表 GRANT ----------
+# 单库靠表前缀隔离，漏 GRANT 只会在用户首次点击时抛 1142，所以部署必须主动核对：
+# 每个账号对自己前缀下的**每张现存表**都要有写权限，对其他前缀只能只读。
+dc_log "⑥ 数据库授权自检（前缀内可写 / 跨前缀只读）"
+if [ -f "$SRC/scripts/check_db_grants.py" ]; then
+  DAILYLOG_RUN_DIR="${DAILYLOG_RUN_DIR:-$HOME/myapp/dailylog}" \
+  DAILYLOG_AUTH_CFG="${DAILYLOG_AUTH_CFG:-$APP_AUTH/config.local.json}" \
+  DAILYLOG_SHOP_CFG="${DAILYLOG_SHOP_CFG:-$APP/config.local.json}" \
+  DAILYLOG_UTIL_CFG="${DAILYLOG_UTIL_CFG:-$APP_UTIL/db_config.json}" \
+    "$PY" "$SRC/scripts/check_db_grants.py" \
+    || dc_die "数据库授权自检未通过：缺表/越权项见上方；修复方式为 root 执行 scripts/dailylog_p2_util_scope.sql"
+  dc_log "授权自检通过（新增表后若报缺写权限，按前缀补 GRANT 或重跑 P2 脚本）"
+else
+  dc_warn "缺少 scripts/check_db_grants.py，跳过授权自检"
 fi
 
 dc_log "DEPLOY_ALL_OK  版本 ${EXPECT_V}  ·  主站 :${SHOP_PORT}  ·  水电费 :${UTIL_PORT}  ·  单入口 :${WEB_PORT}"
