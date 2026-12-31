@@ -1281,7 +1281,7 @@ def t_shared_display_layer(s):
         assert_true(not bad, f"site/{page} 重复定义了公共函数 {bad}，展示逻辑必须只写在 shared.js")
 
     # nginx 必须放行 /shared.js，否则免登录的公开广场加载不到
-    conf = ROOT / "docs" / "nginx.shopping.conf.example"
+    conf = ROOT / "docs" / "nginx.single-entry.conf.example"
     if conf.exists():
         c = conf.read_text(encoding="utf-8")
         assert_true("location = /shared.js" in c,
@@ -2042,8 +2042,8 @@ def _live_lines(txt, leaders):
 
 @case("公开访问模型：nginx 模板不得挂页面级 auth_request / 401→302")
 def t_public_access_model_nginx(s):
-    conf = ROOT / "docs" / "nginx.shopping.conf.example"
-    assert_true(conf.exists(), "缺少 docs/nginx.shopping.conf.example")
+    conf = ROOT / "docs" / "nginx.single-entry.conf.example"
+    assert_true(conf.exists(), "缺少 docs/nginx.single-entry.conf.example")
     live = _live_lines(conf.read_text(encoding="utf-8"), ("#",))
     joined = "\n".join(live)
 
