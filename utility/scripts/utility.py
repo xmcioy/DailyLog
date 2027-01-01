@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-UtilityLog 水电气账单数据管理脚本（0.3 双后端版）
+DailyLog 水电费账单数据管理脚本（双后端）
 - 多用户隔离（users + util_families.user_id + bills_*.user_id）
 - 后端：SQLite 默认（<APP_DIR>/data/utility.db），MySQL 可选（UL_BACKEND=mysql + db_config.json）
 - 运行目录：UL_APP_DIR（优先）→ UL_ROOT → 仓库根；配置凭据 auth_config.json 位于运行目录
@@ -100,7 +100,7 @@ def require_user(username, cmd):
     """校验操作者存在；不存在则报错退出"""
     uid = user_id_by_name(username)
     if uid is None:
-        print(f"error: user '{username}' not found (用户需在主站 ShoppingLog 注册，"
+        print(f"error: user '{username}' not found (用户需在主站 DailyLog 注册，"
               f"再用 migrate_unified_users.py 同步到 utilitylog)")
         sys.exit(1)
     return uid
@@ -1208,7 +1208,7 @@ def _print_result(result):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="UtilityLog 水电气账单管理（多用户，SQLite/MySQL 双后端）")
+    parser = argparse.ArgumentParser(description="DailyLog 水电费账单管理（多用户，SQLite/MySQL 双后端）")
     parser.add_argument("--user", default=DEFAULT_USER, help="操作用户名（默认取配置凭据用户）")
     sub = parser.add_subparsers(dest="cmd", required=True)
 

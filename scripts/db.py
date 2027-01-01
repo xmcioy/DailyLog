@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""ShoppingLog 数据库入口（0.8.0 起是 ``shared.db`` 的薄封装）
+"""DailyLog 数据库入口（0.8.0 起是 ``shared.db`` 的薄封装）
 
 0.7.2 及以前本文件自己实现了 343 行双后端兼容层（方言翻译、``CompatRow``、
 MySQL 的 ``sqlite_master`` / ``PRAGMA table_info`` / ``CREATE INDEX IF NOT EXISTS``

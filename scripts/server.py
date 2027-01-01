@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-ShoppingLog 0.2 多用户 API 服务（本地常驻，仅监听 127.0.0.1，由 nginx 反代）
+DailyLog 主站多用户 API 服务（本地常驻，仅监听 127.0.0.1，由 nginx 反代）
 
 鉴权（二选一）:
   Cookie: dailylog_token=<user.token>
@@ -175,7 +175,7 @@ def bootstrap_admin(conn):
         notice = ROOT / "data" / "INITIAL_ADMIN.txt"
         notice.parent.mkdir(parents=True, exist_ok=True)
         notice.write_text(
-            "ShoppingLog 首次部署生成的默认管理员\n"
+            "DailyLog 首次部署生成的默认管理员\n"
             "请登录后立即修改密码，并删除本文件。\n\n"
             f"用户名: {username}\n密码:   {password}\n",
             encoding="utf-8",
@@ -355,7 +355,7 @@ def connect():
 
 
 def internal_auth_token() -> str:
-    """回环互通共享密钥（UtilityLog 内部通道用）。
+    """回环互通共享密钥（水电费子系统内部通道用）。
 
     0.8.0 起读取逻辑收敛到 shared.config：环境变量 SHOPLOG_INTERNAL_TOKEN >
     config.local.json 的 ``internal_auth_token``。未配置时该通道整体关闭（返回空串），
@@ -1901,7 +1901,7 @@ class Handler(BaseHTTPRequestHandler):
             "Set-Cookie": auth.session_cookie(new_token),
         })
 
-    # ---- 内部：用户名密码校验（UtilityLog Basic 兼容通道） ----
+    # ---- 内部：用户名密码校验（水电费子系统 Basic 兼容通道） ----
     def _internal_guard(self):
         """内部通道三重防线：回环来源 + 共享密钥 + 通道已配置（判定逻辑见 shared.auth）。
 
@@ -1917,10 +1917,10 @@ class Handler(BaseHTTPRequestHandler):
         return False
 
     def _handle_internal_verify_password(self):
-        """给同机 UtilityLog 进程用的**只校验、不签发**接口。
+        """给同机水电费子系统用的**只校验、不签发**接口。
 
         为什么需要它：统一用户体系后 Basic 认证必须校验 dailylog.user_users，
-        而 UtilityLog 的库账号读不到这个库（也不该为了认证去开跨库权限）。
+        而水电费子系统的库账号读不到这个库（也不该为了认证去开跨库权限）。
         三条防线，缺一不可：
 
         1. 只接受回环地址（nginx 反代进来的请求来源不是 127.0.0.1 的，直接拒）
@@ -1953,9 +1953,9 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---- 内部：修改密码（统一用户体系下唯一写入口） ----
     def _handle_internal_change_password(self):
-        """UtilityLog「设置 → 修改密码」的落点。
+        """水电费子系统「设置 → 修改密码」的落点。
 
-        主站 users 表是唯一认证源，UtilityLog 不能自己改 —— 委托到这里。
+        主站 user_users 表是唯一认证源，水电费子系统不能自己改 —— 委托到这里。
         改密后按主站策略轮换会话 token，并把新 token 返回给调用方，
         由调用方用同一个 Cookie 名重新种下，避免用户改完密码两个 Tab 一起掉线。
         """
@@ -1994,7 +1994,7 @@ class Handler(BaseHTTPRequestHandler):
         self._send(200, {"ok": True, "token": new_token})
 
     def _handle_internal_verify_apikey(self):
-        """给同机 UtilityLog 用的**只校验、不签发**长期 API Key 接口（0.7.1）。
+        """给同机水电费子系统用的**只校验、不签发**长期 API Key 接口。
 
         0.7.1 起全站只有一套 MCP / CLI 长期凭据：主站 ``mcp_apikeys`` 是唯一真相，
         水电费后端不再读本地 ``mcp_apikeys`` / ``api_tokens`` 判身份，而是把 Bearer
@@ -3047,7 +3047,7 @@ def now_str():
 
 # ---- MCP API Key（mcp_apikeys，UUID4；0.6.35）----
 # 与 user_users.apikey 解耦：一个用户可持有多把 key，网页可增删；落库持久，重启不丢。
-# 与 UtilityLog 采用**同一套表结构、同一套接口语义**。
+# 与水电费子系统采用**同一套表结构、同一套接口语义**。
 
 def _fmt_dt(v):
     """DB 时间列 -> 字符串（MySQL 返回 datetime，json 不可直接序列化）"""

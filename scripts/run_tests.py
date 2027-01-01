@@ -2265,7 +2265,7 @@ def run_main_suite(filter_kw, verbose):
         print(f"没有匹配的用例（filter={filter_kw}）")
         return 0, [("筛选", RuntimeError(f"没有匹配的用例（filter={filter_kw}）"), "")]
 
-    print(f"[main] ShoppingLog 集成测试：共 {len(selected)} 个用例")
+    print(f"[main] DailyLog 集成测试：共 {len(selected)} 个用例")
     passed, failed = 0, []
     t0 = time.time()
     for name, fn in selected:

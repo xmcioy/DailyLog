@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""UtilityLog 数据库入口（0.8.0 起是 ``shared.db`` 的薄封装）
+"""DailyLog 水电费数据库入口（0.8.0 起是 ``shared.db`` 的薄封装）
 
 0.7.2 及以前本文件（317 行）是水电费侧独有的双后端层，购物侧另有一份
 ``scripts/db.py`` 解决同样的问题。0.8.0 把机制合并到 ``shared.db``，

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-ShoppingLog 数据库初始化 / 迁移脚本（幂等）
+DailyLog 数据库初始化 / 迁移脚本（幂等）
 
 职责:
   1. 建表：**直接复用 server.ensure_schema()**，不再自己维护一份 DDL

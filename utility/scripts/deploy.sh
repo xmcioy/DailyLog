@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ============================================================
-# UtilityLog 一键部署 / 升级脚本（0.4.1）
+# DailyLog 水电费一键部署 / 升级脚本
 #
 # 两种模式：
 #   install  首次部署：解析 MySQL 连接 → 建库建表 → 同步源码到运行目录
@@ -45,7 +45,7 @@ REPO_DIR="${UL_REPO_DIR:-$MONOREPO_DIR/utility}"
 if [ ! -f "$REPO_DIR/auth_server.py" ]; then
   echo "[deploy-error] 未找到 $REPO_DIR/auth_server.py" >&2
   echo "[deploy-error] 源码已并入 monorepo（$MONOREPO_DIR/utility），独立仓库 ~/project/UtilityLog 已废弃" >&2
-  echo "[deploy-error] 如源码在别处，请显式指定：UL_REPO_DIR=/path/to/ShoppingLog/utility bash scripts/deploy.sh" >&2
+  echo "[deploy-error] 如源码在别处，请显式指定：UL_REPO_DIR=/path/to/DailyLog/utility bash scripts/deploy.sh" >&2
   exit 1
 fi
 APP_DIR="${UL_APP_DIR:-$HOME/myapp/dailylog/util}"
@@ -78,7 +78,7 @@ NGINX_PORT="${UL_NGINX_PORT:-8088}"
 PIDFILE="$APP_DIR/.auth_server.pid"
 
 # ---------- supervisord 托管（0.5.5） ----------
-# 本机统一用中心化 supervisord 托管各服务（与 ShoppingLog 同一约定）：
+# 本机统一用中心化 supervisord 托管各服务（与主站同一约定）：
 #   主配置 $HOME/myapp/supervisor/supervisord.conf，服务 ini 放 conf.d/*.ini，
 #   9001 Web 面板，supervisord 自身由 launchd（com.<user>.supervisord）开机自启。
 # deploy.sh 只负责：往 conf.d/ 写 dailylog-util.ini + reread/update/restart，
@@ -252,7 +252,7 @@ ensure_python_deps() {
 
 usage() {
   cat <<'EOF'
-UtilityLog deploy.sh 0.5.4
+DailyLog utility deploy.sh
 
 用法:
   ./deploy.sh install    首次部署（建库建表 + 安装程序 + 配置服务 + 验证 + 端到端回归）
@@ -350,10 +350,10 @@ EOF
 }
 
 write_auth_config() {
-  # 统一认证（0.7.0）：UtilityLog 不再自己认证，改为校验 ShoppingLog 的用户与会话。
+  # 统一认证（0.7.0）：水电费子系统不再自己认证，改为校验 DailyLog 主站的用户与会话。
   # 需要的两样东西都写进运行目录的 auth_config.json（权限 600，**不入库**）：
   #   auth_base    主站地址，固定回环，不走公网
-  #   internal_token 回环内部通道共享密钥，必须与 ShoppingLog 侧
+  #   internal_token 回环内部通道共享密钥，必须与主站侧
   #                 （config.local.json 的 internal_auth_token 或环境变量
   #                 SHOPLOG_INTERNAL_TOKEN）完全一致
   # 幂等：文件已存在且含 internal_token 时不覆盖，避免每次 upgrade 都换密钥
@@ -504,7 +504,7 @@ start_standalone() {
 }
 
 restart_service() {
-  # ---- 0.5.5：中心化 supervisord 优先链路（与 ShoppingLog 同一约定） ----
+  # ---- 中心化 supervisord 优先链路（与主站同一约定） ----
   # rsync 已把新代码同步到运行目录，supervisorctl restart 即生效；
   # 绝不在这里另起第二个 supervisord —— 它自己由 launchd 负责拉活。
   if supervisor_alive; then
@@ -761,7 +761,7 @@ do_install() {
   detect_mysql
   ensure_python_deps
   [ -d "$REPO_DIR" ] || die "源码仓库不存在: $REPO_DIR"
-  [ -f "$REPO_DIR/auth_server.py" ] || die "$REPO_DIR 不是 UtilityLog 源码目录根（缺少 auth_server.py；monorepo 下应为 $MONOREPO_DIR/utility）"
+  [ -f "$REPO_DIR/auth_server.py" ] || die "$REPO_DIR 不是水电费子系统源码目录根（缺少 auth_server.py；monorepo 下应为 $MONOREPO_DIR/utility）"
 
   # 1) 解析 MySQL 连接信息（root 建库建用户）
   log "检查 MySQL $MYSQL_HOST:$MYSQL_PORT 可达性"

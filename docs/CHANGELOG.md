@@ -5,6 +5,33 @@
 
 ---
 
+## 0.8.35（2027-01-01）
+
+**代码层旧品牌与写死版本号收口（65 处）**
+
+### 变更
+
+- **注释 / docstring / 运行时输出里的 `ShoppingLog`、`UtilityLog` 统一到当前命名**：项目名 `DailyLog`、program 名 `dailylog-shop` / `dailylog-util`、子系统称谓 `水电费子系统`。涉及 `scripts/{db,deploy,deploy_all,mcp_server,mcp_tools,migrate,run,server,version,run_tests,bump_version.sh}`、`shared/config.py`、`utility/auth_server.py`、`utility/scripts/{db_backend,deploy.sh,e2e_verify,sync_site,test_db_backend,utility,unified_auth}`。
+- **用户可见文案订正**：`unified_auth.ERR_AUTH_SOURCE`（认证失败时返回给前端的 401 提示）由「登录态由 ShoppingLog 统一提供」改为「登录态由 DailyLog 主站统一提供」。
+- **运行时输出订正**：`run_tests.py` 汇总行 `[main] DailyLog 集成测试`、`auth_server` 启动横幅 `DailyLog utilities auth gateway`、`server.py` 生成的 `INITIAL_ADMIN.txt` 正文。
+- **删除 docstring 里写死的过期版本号**（`0.2` / `0.3` / `0.4.1` / `0.5.2` / `0.5.4` / `0.5.5`）：这些数字与根 `VERSION` 长期脱节（当前 0.8.x），是第二处「版本号多源」；统一为「版本号唯一来源是仓库根 `VERSION`」，与 README 的处理口径一致。
+- **修正两处事实错误**：`unified_auth` 原写「唯一用户源是 ShoppingLog 的 users 表（MySQL `shoppinglog.users`）」，实际是 `dailylog.user_users`；`auth_server` / `server.py` 里同样的「users 表」一并订正为 `user_users`。
+
+### 保留原样（历史叙述，不应改）
+
+- `utility/db/migrations/migrate_bill_tiers.py`、`migrate_family_share.py`、`migrate_unified_users.py`、`import_local_apikeys.py`：描述的是当时发生的历史迁移动作。
+- `shared/auth.py` 的「UtilityLog 老账号 4 段哈希」兼容说明、`server.py` 的「UtilityLog 历史数据 `user_id` 指向旧库」、`docs/e2e/e2e_run.py` 的「3 段主站 / 4 段 UtilityLog」用例名。
+- `utility/scripts/deploy.sh` 关于 monorepo 迁入的路径说明（`$HOME/project/UtilityLog` → `$HOME/project/DailyLog/utility`）。
+
+### 验证
+
+- `run_tests.py`：**246 通过 / 0 失败**（main 80 / utility 123 / mcp 43）
+- `utility/scripts/e2e_verify.py`：**58 / 58 全通过**
+- `deploy_all.sh --check-only`：`DEPLOY_ALL_OK`，三服务 RUNNING
+- `python3 -m compileall` 与 `bash -n` 全部通过
+
+---
+
 ## 0.8.34（2027-01-01）
 
 **LICENSE 署名与项目名对齐**

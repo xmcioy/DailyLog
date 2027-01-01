@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-UtilityLog 站点数据同步脚本（0.3 双后端版）
+DailyLog 水电费站点数据同步脚本（双后端）
 - 从后端（SQLite / MySQL）导出配置凭据用户数据 -> <APP_DIR>/site/data.js（运行目录）
 - 自动为源码 site/index.html 中 data.js 引用打版本号（规避 Cloudflare 缓存）
 用法: python3 sync_site.py

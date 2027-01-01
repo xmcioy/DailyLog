@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-ShoppingLog MCP 工具集（协议无关的纯逻辑层）。
+DailyLog MCP 工具集（协议无关的纯逻辑层）。
 
 被两处复用：
   - `scripts/server.py`  → `POST /api/mcp`（MCP 跑在服务进程里，推荐）

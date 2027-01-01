@@ -9,8 +9,8 @@
 # 顺序错了就出现「主站升了、水电费还是旧代码」的半升级状态。
 #
 # 本脚本按**依赖顺序**把两件事串起来，并在最后做一次联合复核：
-#   1. 主站 ShoppingLog（唯一身份源，必须先在）
-#   2. 水电费 UtilityLog（依赖主站的回环内部端点做鉴权）
+#   1. 主站 dailylog-shop（唯一身份源，必须先在）
+#   2. 水电费 dailylog-util（依赖主站的回环内部端点做鉴权）
 #   3. 联合健康检查：两服务存活 + 版本一致 + 单入口（8088）两个 Tab + 两站 MCP 鉴权
 #
 # 用法:
@@ -72,11 +72,11 @@ esac
 
 # ---------- 1/2. 部署两个服务 ----------
 if [ "$CHECK_ONLY" = "0" ]; then
-  dc_log "① 部署主站 ShoppingLog（唯一身份源）"
+  dc_log "① 部署主站 dailylog-shop（唯一身份源）"
   bash "$SRC/scripts/deploy.sh"
 
   if [ "$SKIP_UTILITY" = "0" ]; then
-    dc_log "② 部署水电费 UtilityLog（依赖主站内部端点）"
+    dc_log "② 部署水电费 dailylog-util（依赖主站内部端点）"
     UL_MONOREPO_DIR="$SRC" UL_REPO_DIR="$SRC/utility" \
       bash "$SRC/utility/scripts/deploy.sh" upgrade
   fi

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""ShoppingLog 版本号单一来源。
+"""DailyLog 版本号单一来源。
 
 版本号写在仓库根目录的 `VERSION` 文件里，全项目（HTTP API /api/health、
 MCP `initialize` 的 serverInfo、网页右下角徽标、deploy 校验）统一从这里读，

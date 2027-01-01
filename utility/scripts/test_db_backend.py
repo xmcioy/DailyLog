@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-UtilityLog 数据库后端层单元测试（0.5.2）
+DailyLog 水电费数据库后端层单元测试
 
 覆盖 db_backend 的两类纯函数（不需要真连数据库）：
   - `_mysql_sql` 方言翻译：占位符、保留字、datetime、**字符串字面量保护**

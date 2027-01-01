@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-ShoppingLog MCP —— stdio 传输管道（薄壳）。
+DailyLog MCP —— stdio 传输管道（薄壳）。
 
 为什么还存在这个文件
 --------------------

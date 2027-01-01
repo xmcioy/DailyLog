@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""UtilityLog 站点认证网关（0.7.0 单入口版：统一用户体系 + 子路径 /utility/）
+"""DailyLog 水电费站点认证网关（0.7.0 单入口版：统一用户体系 + 子路径 /utility/）
 
-0.7.0 起与 ShoppingLog 合并为同一站点（单域名 + 顶部双 Tab），
-**唯一用户源是 ShoppingLog 的 users 表**，本进程不再签发登录态、不再提供
+0.7.0 起与 DailyLog 主站合并为同一站点（单域名 + 顶部双 Tab），
+**唯一用户源是 DailyLog 主站的 user_users 表**，本进程不再签发登录态、不再提供
 注册/登录页面；它只做两件事：向主站验证身份 + 服务 /utility/ 子路径下的业务。
 
 监听 127.0.0.1:8099，nginx 以 /utility/ 前缀反代到此：
@@ -11,7 +11,7 @@
                      鉴权与普通 API 一致：Bearer <API Key> / Basic / Cookie
   - GET  /data.js    按当前会话用户动态导出数据（window.UTILITY_DATA = {...}）
   - GET  /api/...    业务 API（未登录 401，前端据此跳统一登录页）
-  - 其它 GET         site/ 静态文件；未登录时页面 302 到 ShoppingLog /login.html，
+  - 其它 GET         site/ 静态文件；未登录时页面 302 到主站 /login.html，
                      静态资源（js/css/图片）回 401 以免把登录页塞进 <img>
 
 认证通道（三条，全部指向统一 users 表）
@@ -59,7 +59,7 @@ sys.path.insert(0, SCRIPTS)  # 幂等
 from utility import __version__, dump_json  # noqa: E402
 import mcp_server  # noqa: E402  （MCP 工具层：/mcp 端点复用其 handle() 与工具声明）
 import bill_parser  # noqa: E402  （0.5.0 账单上传识别）
-import unified_auth  # noqa: E402  （0.7.0 统一用户体系桥接：向 ShoppingLog 校验身份）
+import unified_auth  # noqa: E402  （0.7.0 统一用户体系桥接：向 DailyLog 主站校验身份）
 
 # 会话 Cookie：主站签发、两站共用。Path=/ 保证 /utility/ 请求自动携带。
 # 常量统一来自 shared.auth（名字/属性只有一份定义，防两侧漂移）。
@@ -120,7 +120,7 @@ def ensure_auth_tables():
     0.8.7：本地 api_tokens 与 mcp_apikeys 已下线 —— 全站凭据唯一真相是主站的
     dailylog.user_mcp_apikeys，两个服务共用同一把 Key，本地只保留会话/映射所需的表。
 
-    注意：本地 ``users`` 表自 0.7.0 起**不再是认证源**（认证统一走 ShoppingLog）。
+    注意：本地 ``users`` 表自 0.7.0 起**不再是认证源**（认证统一走 DailyLog 主站）。
     这里仍保留它的 DDL，只是为了让老库升级时表结构一致、历史数据可查；
     新登录不会往里写任何数据。
     """
@@ -203,7 +203,7 @@ def ensure_auth_tables():
 def change_password(username, old_password, new_password):
     """修改密码（0.7.0：统一用户体系）。
 
-    密码的唯一权威副本在 ShoppingLog users 表，因此这里只做转发：本地改一个
+    密码的唯一权威副本在 DailyLog 主站的 user_users 表，因此这里只做转发：本地改一个
     没人读的字段等于假成功。返回 (ok, message, new_token)；
     new_token 非空时由调用方用统一 Cookie 重新种下（主站改密会轮换 token）。
     """
@@ -231,7 +231,7 @@ ERR_INVALID_APIKEY = (
 def auth_from_cookie(headers):
     """Cookie 通道：优先统一 ``dailylog_token``，其次兼容旧 ``shopping_token``/``ul_token``。
 
-    统一后 Cookie 由主站签发/校验，因此会话 token 必须先交给 ShoppingLog
+    统一后 Cookie 由主站签发/校验，因此会话 token 必须先交给 DailyLog 主站
     ``/api/me`` 验一遍（走 unified_auth 的 60s 缓存）。0.8.7 起本地不再保存会话副本，
     「谁说我登录了」的唯一裁判权完全在主站。
     """
@@ -275,7 +275,7 @@ def auth_from_bearer(headers):
 
 
 def auth_from_basic(headers):
-    """Basic 通道：用户名密码交给 ShoppingLog 校验（本进程无密码副本）。"""
+    """Basic 通道：用户名密码交给 DailyLog 主站校验（本进程无密码副本）。"""
     auth = headers.get("Authorization", "")
     if not auth.startswith("Basic "):
         return None
@@ -323,7 +323,7 @@ def unauth_error(headers):
 # ---------------- 页面与静态服务 ----------------
 
 def send_login_page(handler, next_path=None):
-    """未登录页面请求 → 302 到统一登录页（ShoppingLog 的 /login.html?next=...）。
+    """未登录页面请求 → 302 到统一登录页（主站的 /login.html?next=...）。
 
     0.7.0 起本站**没有**自己的登录页：一个站点一套账号，登录入口只保留一个，
     否则用户会遇到「在 A 页登录、到 B 页又要再登一次」的割裂。
@@ -956,7 +956,7 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/password":
-            # 0.7.0：改密转发给 ShoppingLog（唯一认证源）。成功后主站会轮换会话
+            # 0.7.0：改密转发给 DailyLog 主站（唯一认证源）。成功后主站会轮换会话
             # token，这里用新 token 重新种统一 Cookie，用户改完密码不必再登一次；
             # 拿不到新 token（例如主站不可达）时退化为清 Cookie 强制重登。
             ok, msg, new_token = change_password(username, field("old"), field("new"))
@@ -1056,7 +1056,7 @@ class Handler(BaseHTTPRequestHandler):
             shared_http.send_empty(self, 405, extra_headers={"Allow": "POST"})
             return
         if path in ("/login", "/login.html", "/register", "/register.html"):
-            # 统一入口后本站没有独立登录/注册页：一律指到 ShoppingLog 的 /login.html
+            # 统一入口后本站没有独立登录/注册页：一律指到主站的 /login.html
             self._redirect(unified_auth.unified_login_url("/utility/"))
             return
         if path in ("/logout", "/logout.html"):
@@ -1108,6 +1108,6 @@ if __name__ == "__main__":
     port = int(os.environ.get("DAILYLOG_UTIL_PORT") or os.environ.get("UL_AUTH_PORT") or 8099)
     server = UtilityHTTPServer(("127.0.0.1", port), Handler)
     # 版本号单一来源：scripts/utility.py 的 __version__（0.5.2 起，避免多处各写各的）
-    print(f"UtilityLog auth gateway ({__version__}, backend={db_backend.get_backend()}) "
+    print(f"DailyLog utilities auth gateway ({__version__}, backend={db_backend.get_backend()}) "
           f"listening on 127.0.0.1:{port}", flush=True)
     server.serve_forever()

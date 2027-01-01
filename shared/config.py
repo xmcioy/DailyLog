@@ -71,7 +71,7 @@ def env_int(*names, default):
 
 
 # --------------------------------------------------------------------------
-# 购物侧（ShoppingLog）
+# 购物侧（dailylog-shop）
 # --------------------------------------------------------------------------
 def shopping_root():
     """运行目录：SHOPLOG_ROOT > 仓库根。数据、配置、图片都在这里。"""
@@ -79,7 +79,7 @@ def shopping_root():
 
 
 class ShoppingSettings:
-    """ShoppingLog 配置视图（config.local.json + 环境变量覆盖）。"""
+    """购物侧（dailylog-shop）配置视图（config.local.json + 环境变量覆盖）。"""
 
     def __init__(self, root=None):
         self.root = Path(root) if root else shopping_root()
@@ -153,7 +153,7 @@ class ShoppingSettings:
 
 
 # --------------------------------------------------------------------------
-# 水电费侧（UtilityLog）
+# 水电费侧（dailylog-util）
 # --------------------------------------------------------------------------
 def utility_app_dir():
     """运行目录：DAILYLOG_UTIL_DIR > UL_APP_DIR > UL_ROOT > 仓库 utility/。"""
@@ -162,7 +162,7 @@ def utility_app_dir():
 
 
 class UtilitySettings:
-    """UtilityLog 配置视图（db_config.json + auth_config.json + 环境变量覆盖）。"""
+    """水电费侧（dailylog-util）配置视图（db_config.json + auth_config.json + 环境变量覆盖）。"""
 
     def __init__(self, app_dir=None):
         self.app_dir = Path(app_dir) if app_dir else utility_app_dir()

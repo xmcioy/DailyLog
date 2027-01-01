@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""UtilityLog 统一用户体系桥接层（0.7.0 monorepo 单入口）
+"""DailyLog 水电费统一用户体系桥接层（0.7.0 monorepo 单入口）
 
 背景
 ----
-0.7.0 起 ShoppingLog 与 UtilityLog 合并为一个站点（单域名 + 顶部双 Tab），
-**唯一用户源是 ShoppingLog 的 users 表**（MySQL ``shoppinglog.users``）。
-UtilityLog 不再持有登录凭据，也不再提供注册/登录页面。
+0.7.0 起主站与水电费合并为一个站点（单域名 + 顶部双 Tab），
+**唯一用户源是 DailyLog 主站的 user_users 表**（MySQL ``dailylog.user_users``）。
+水电费子系统不再持有登录凭据，也不再提供注册/登录页面。
 
 为什么走 HTTP 而不是跨库 JOIN
 -----------------------------
 运行时账号 ``ul_app`` 只有 ``utilitylog.*`` 权限，读不到 ``shoppinglog.users``；
 为了统一认证去要 ``shoppinglog`` 的库权限，等于把两个子系统的数据边界打通，
 风险远大于收益。两个进程本来就跑在同一台机器的回环地址上（8787 / 8099），
-所以把「校验身份」委托给 ShoppingLog 自己完成，它查自己的 users 表：
+所以把「校验身份」委托给主站自己完成，它查自己的 user_users 表：
 
 * 会话 token：``GET {base}/api/me`` + ``Cookie: dailylog_token=<token>``
 * 用户名密码（Basic 兼容通道）：``POST {base}/api/auth/verify-password``，
@@ -52,8 +52,8 @@ TIMEOUT = 5.0
 POSITIVE_TTL = 60.0     # 认证成功缓存（秒）
 NEGATIVE_TTL = 10.0     # 认证失败缓存（秒）
 
-# 认证通道被 ShoppingLog 拒绝时的提示（与 auth_server 的 401 文案共用口径）
-ERR_AUTH_SOURCE = "登录态由 ShoppingLog 统一提供，请访问 /login.html 重新登录"
+# 认证通道被主站拒绝时的提示（与 auth_server 的 401 文案共用口径）
+ERR_AUTH_SOURCE = "登录态由 DailyLog 主站统一提供，请访问 /login.html 重新登录"
 
 
 def _auth_config_path():
@@ -72,7 +72,7 @@ def _auth_config():
 
 
 def shopping_base():
-    """ShoppingLog API 根地址（便于本地临时端口验证时覆盖）。
+    """DailyLog 主站 API 根地址（便于本地临时端口验证时覆盖）。
 
     配置文件有两种历史写法：嵌套 ``shoplog.base``（unified_auth 原生）与顶层
     ``auth_base``（deploy.sh 早期 write_auth_config 写的）。两种都认，避免部署
@@ -101,7 +101,7 @@ def internal_token():
 
 
 def unified_login_url(next_path="/utility/"):
-    """统一登录页地址（ShoppingLog 的 /login.html）。"""
+    """统一登录页地址（主站的 /login.html）。"""
     import urllib.parse as _up
     nxt = next_path or "/utility/"
     return "/login.html?next=" + _up.quote(nxt, safe="")
@@ -110,7 +110,7 @@ def unified_login_url(next_path="/utility/"):
 # ---------------------------------------------------------------- HTTP
 
 def _warn_once(key, msg):
-    """同类告警在进程内只打一次，避免 ShoppingLog 短暂不可用时刷爆日志。"""
+    """同类告警在进程内只打一次，避免主站短暂不可用时刷爆日志。"""
     with _lock:
         if key in _warned:
             return
