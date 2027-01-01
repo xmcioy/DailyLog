@@ -53,7 +53,9 @@ UtilityLog 是一个**家庭水电气账单记录与展示系统**：用户把�
 目录分离（0.3 起）：
 
 - **源码**：`~/project/DailyLog/utility`（0.7.0 起并入 ShoppingLog monorepo；独立仓库已删除，git 历史通过 subtree 保留在主仓库）。
-- **运行目录** `~/myapp/dailylog/util`：数据库、图片、日志、真实配置（auth_config.json / db_config.json / .auth_tokens.json 等），全部 gitignore，不入库。
+- **运行目录** `~/myapp/dailylog/util`：数据库、图片、日志、真实配置（auth_config.json / db_config.json 等），全部 gitignore，不入库。
+  > 0.8.28 已清理两个历史遗留文件：`.auth_tokens.json`（旧会话令牌兜底存储，令牌早已迁到
+  > `api_tokens` 表、该表也已废弃）与 `.htpasswd`（旧 Basic 认证，已由 dailylog-auth 取代）。
 - 路径由环境变量 `UL_APP_DIR`（或回退 `UL_ROOT` / 仓库根）解析，保持默认值可回退。
 
 ### 1.2 演进目标（0.2+，多用户）
@@ -104,14 +106,13 @@ UtilityLog 是一个**家庭水电气账单记录与展示系统**：用户把�
 > `docs/ROADMAP.md` 三份已删除 —— 问题全部修完、安装并入 README、规划移入本地
 > 协作区（`.agent-sync/PROJECT.md`），内部待办不对外公开。
 
-运行目录 ~/myapp/utilitylog/（不入库）
+运行目录 ~/myapp/dailylog/util/（不入库）
 ├── data/utility.db        SQLite 数据库（UL_BACKEND=sqlite 时）
 ├── db_config.json         MySQL 连接配置（UL_BACKEND=mysql 时，gitignore）
 ├── auth_config.json       初始账号配置（gitignore）
-├── .auth_tokens.json      令牌令牌兜底存储（gitignore）
 ├── images/                账单截图按 YYYY-MM 归档（gitignore）
 ├── site/data.js           站点数据导出（gitignore）
-├── .htpasswd / auth_server.log / temp*  运行产物（gitignore）
+├── auth_server.log / temp*  运行产物（gitignore）
 ```
 
 > `site/` 静态模板始终来自源码仓库；`site/images` 软链到运行目录 `images/`。

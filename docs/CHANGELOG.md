@@ -5,6 +5,29 @@
 
 ---
 
+## 0.8.29（2027-01-01）
+
+**运行目录历史遗留文件清理；README / DESIGN 的运行目录口径同步到 DailyLog 单库现状**
+
+`~/myapp/dailylog/` 下清理了 8 个已无引用的遗留文件（均在 `.gitignore` 覆盖范围内，不入库；
+含数据的两项已先备份到 `~/myapp/backups/dailylog-runtime-cleanup-20270101-092036/` 并记录 sha256）：
+
+| 文件 | 依据 |
+|---|---|
+| `util/.auth_tokens.json` | 旧令牌兜底存储；令牌早已迁到 `api_tokens` 表（该表亦已随旧库废弃），`auth_server.py` 不读取 |
+| `util/.htpasswd` | 旧 Basic 认证凭据；鉴权已由 dailylog-auth 承接 |
+| `util/auth_config.json.bak.20261230-175940`、`shop/config.local.json.bak.20261230-175940` | 一次性改配置留下的 .bak 副本 |
+| `shop/shopping.db` | 0 字节旧 SQLite；后端已切 MySQL |
+| `shop/.DS_Store` | Finder 元数据 |
+| `shop/dashboard.html` | 旧独立看板页；不在 nginx root，无代码引用 |
+| `shop/git-history-backup-20261027.bundle` | 一次性 git 历史备份；主仓库历史完整 |
+
+文档同步（消除「运行目录还有 `.auth_tokens.json` / `.htpasswd`」的错误描述）：
+`utility/docs/DESIGN.md` 的目录分离说明与运行目录树、`utility/README.md`、
+`utility/README.zh-CN.md` 的运行目录表格；顺带把这两份 README 里残留的 `~/myapp/utilitylog`
+改为 `~/myapp/dailylog/util`。`utility/scripts/deploy.py` / `deploy.sh` 的排除列表保留原样
+（防御性排除，文件不存在也无副作用）。
+
 ## 0.8.28（2027-01-01）
 
 **文档补注：DESIGN 里 0.4.1 的「Token 明文」条目加收敛说明**
