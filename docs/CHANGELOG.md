@@ -5,6 +5,22 @@
 
 ---
 
+## 0.8.32（2027-01-01）
+
+**统一 shell 脚本可执行位**
+
+### 修复
+
+- **仓库内 `*.sh` 的 git mode 不一致**：`scripts/{deploy,deploy_all,install-hooks,restart}.sh` 与 `utility/scripts/{deploy,ensure_service}.sh` 是 `100644`，而 `scripts/{bump_version,run,status}.sh`、`shared/deploy_common.sh` 是 `100755`。文档虽统一用 `bash xxx.sh` 显式调用、不影响现有流程，但 `./scripts/status.sh` 这类直接执行会 `Permission denied`。全部统一为 `100755`。
+- 其中 `utility/scripts/ensure_service.sh` 的降级是 0.8.31 那次编辑误带入的（原本是 `100755`），本次一并恢复。
+
+### 验证
+
+- `git ls-files -s '*.sh'` 全部 `100755`
+- `run_tests.py` 246 通过 / 0 失败
+
+---
+
 ## 0.8.31（2027-01-01）
 
 **全面清理：死代码 / 死入口 / 重复文档；修复改名遗留的默认值与守护脚本程序名**
