@@ -51,11 +51,11 @@ print(cfg.get("host", "127.0.0.1"))
 print(cfg.get("port", "3306"))
 print(cfg.get("user", ""))
 print(cfg.get("password", ""))
-print(cfg.get("database", "shoppinglog"))
+print(cfg.get("database", "dailylog"))
 PYEOF
 }
 
-ENGINE=sqlite; DB_HOST=127.0.0.1; DB_PORT=3306; DB_USER=""; DB_PASS=""; DB_NAME="shoppinglog"
+ENGINE=sqlite; DB_HOST=127.0.0.1; DB_PORT=3306; DB_USER=""; DB_PASS=""; DB_NAME="dailylog"
 if [ -f "$APP/config.local.json" ]; then
   read -r ENGINE DB_HOST DB_PORT DB_USER DB_PASS DB_NAME < <(read_cfg)
 fi
@@ -130,7 +130,7 @@ log "升级部署: 重启服务 (port $PORT)"
 #     （未纳管输出 "<PROG>: ERROR (no such process)"，返回码 4）。
 #   · 只有 supervisorctl/配置真的缺失，或 supervisord 真没在跑，才回退 double-fork，
 #     并且两条回退提示要能区分「没找到 supervisor」与「supervisord 没在跑」。
-LABEL="com.meria.shoppinglog"
+LABEL="com.meria.dailylog"
 DOMAIN="gui/$(id -u)"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 PROG="${DAILYLOG_SHOP_PROG:-dailylog-shop}"

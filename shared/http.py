@@ -56,16 +56,6 @@ def is_head(handler) -> bool:
     return bool(getattr(handler, "_head_request", False))
 
 
-def cache_headers(cache_control=None, extra=None):
-    """组装缓存相关响应头（dict）。"""
-    out = {}
-    if cache_control:
-        out["Cache-Control"] = cache_control
-    if extra:
-        out.update(extra)
-    return out
-
-
 def send_bytes(handler, status, body, content_type, extra_headers=None,
                cache_control=None):
     """发送字节响应：Content-Length 恒等给出，HEAD 时不写 body。
@@ -153,60 +143,6 @@ def send_redirect(handler, location, extra_headers=None, status=302,
     extra.update(extra_headers or {})
     send_bytes(handler, status, b"", "text/plain; charset=utf-8",
                extra_headers=extra, cache_control=cache_control)
-
-
-# --------------------------------------------------------------------------
-# 路由分发表
-# --------------------------------------------------------------------------
-class RouteTable:
-    """极简路由表：精确路径 O(1)、正则路径按添加顺序匹配。
-
-    ``HEAD`` 自动回落到同路径的 ``GET`` 处理器（协议要求 HEAD 与 GET 同语义，
-    只是不返回响应体），因此「HEAD 未实现 → 501」这类缺陷结构上不再出现。
-
-    处理器统一签名 ``fn(handler, **params)``。
-    """
-
-    def __init__(self, name=""):
-        self.name = name
-        self._exact = {}   # (method, path) -> fn
-        self._regex = []   # (method, compiled, fn)
-
-    def add(self, method, patterns, fn):
-        """注册路由。``patterns`` 可为单个字符串或列表；``^`` 开头视为正则。"""
-        if isinstance(patterns, str):
-            patterns = [patterns]
-        method = method.upper()
-        for p in patterns:
-            if p.startswith("^"):
-                import re
-                self._regex.append((method, re.compile(p), fn))
-            else:
-                self._exact[(method, p)] = fn
-        return self
-
-    def match(self, method, path):
-        """返回 ``(fn, params)``；未命中返回 ``(None, {})``。"""
-        method = method.upper()
-        for m in (method, "GET") if method == "HEAD" else (method,):
-            fn = self._exact.get((m, path))
-            if fn is not None:
-                return fn, {}
-            for rm, rx, rfn in self._regex:
-                if rm != m:
-                    continue
-                hit = rx.match(path)
-                if hit:
-                    return rfn, hit.groupdict()
-        return None, {}
-
-    def dispatch(self, handler, method, path):
-        """匹配并执行；返回 True 表示已处理。"""
-        fn, params = self.match(method, path)
-        if fn is None:
-            return False
-        fn(handler, **params)
-        return True
 
 
 # --------------------------------------------------------------------------

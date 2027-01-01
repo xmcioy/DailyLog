@@ -5,6 +5,59 @@
 
 ---
 
+## 0.8.31（2027-01-01）
+
+**全面清理：死代码 / 死入口 / 重复文档；修复改名遗留的默认值与守护脚本程序名**
+
+### 修复（本轮审查发现的真实缺陷）
+
+- **`utility/scripts/ensure_service.sh` 的 `SUP_PROG` 还是 `utilitylog`**：兜底看门狗用这个程序名去 `supervisorctl start`，而 supervisord 的 ini 里 program 名是 `dailylog-util` —— 一旦走到这条兜底路径就是「拉起一个不存在的 program」。改为 `${UL_SUP_PROG:-dailylog-util}`，注释里的旧品牌名一并订正。
+- **`scripts/deploy.sh` 三处改名遗留默认值**：`DB_NAME` 默认 `shoppinglog`、`cfg.get("database")` 兜底 `shoppinglog`、launchd `LABEL=com.meria.shoppinglog`。配置文件缺失时会把库指到已删除的旧库，launchd 也会注册成旧标签。全部订正为 `dailylog` / `com.meria.dailylog`。
+- **两个 git 钩子互相覆盖**：`scripts/install-hooks.sh` 装的是「版本号递增」，`utility/scripts/install_hooks.sh` 装的是「敏感信息扫描」，两者都写 `.git/hooks/pre-commit` —— 后装的把先装的整个替换掉，等于其中一个从未生效（本机装的确实是旧版，无敏感扫描）。合并为单一钩子：先扫描暂存区，命中真实路径 / 凭据 / 私钥 / 明文密码则阻止提交，通过后再递增版本号。扫描器从 `utility/scripts/pre-commit.py` 移到 `scripts/hooks/secret_scan.py`。
+- **Basic realm 品牌字符串**：`UtilityLog Private` → `DailyLog Private`（仅 401 响应头文案，无行为变化）。
+
+### 清理：死代码
+
+- **零引用模块级符号 10 个**（全仓文本 + AST 双重复核后整段删除）：`shared/http.py` 的 `cache_headers` 与 `RouteTable`（路由表早已改用各服务的分发表）、`shared/auth.py` 的 `new_session_token` 与 `basic_auth_from_request`、`shared/db.py` 的 `reset_schema_cache`、`utility/auth_server.py` 的 `_now_str`、`bill_parser._first`、`unified_auth.unified_user_by_name`、`utility.py` 的 `owned_family_ids` 与 `load_bill_tiers`。
+- **未使用导入 / 无用局部变量 30 处**：`pyflakes` 从 34 条降到 0 条（保留两处有意义的 `# noqa`：`scripts/db.py` 的转发导出、`bill_parser` 里探测 pypdf 是否可用的 `import pypdf`）。删局部变量时保留其调用的副作用（`require_user` 的校验、`make_user` 的建号、`conn.execute` 的写入）。
+
+### 清理：死入口与重复文档
+
+- 删除 `scripts/install-service.sh`（LaunchAgent 常驻，已被中心化 supervisord + `deploy_all.sh` 取代；`scripts/deploy.sh` 内部自带 launchd 兜底，不依赖它）。
+- 删除 `scripts/push_via_api.py`（一次性事故工具：用 GitHub API 绕过不可达的 git 协议推清理后的历史，零引用）。
+- 删除 `utility/scripts/deploy.py`（跨平台 Python 部署器，launchd / systemd / Windows 三路，现统一走 `deploy_all.sh` + `utility/scripts/deploy.sh`）。
+- 删除 `utility/scripts/install_hooks.sh`（钩子已合并，见上）。
+- 删除 `utility/db/migrations/migrate_multiuser.py`、`migrate_families_unique.py`（0.1→0.2 与 0.3.2 的一次性历史迁移，表名是无前缀旧名，对当前 `dailylog` 库无适用场景）。
+- 删除重复文档：`utility/README.md`、`utility/README.zh-CN.md`、`utility/AGENTS.md`、`utility/CHANGELOG.md`、`utility/docs/TESTING.md`、`utility/docs/AI_AGENTS.md`。内容已被根 `README.md` / `docs/*` 覆盖，且仍在描述 8089 独立入口、`~/myapp/utilitylog` 运行目录、cron 看门狗等已下线的部署形态。
+- `utility/LICENSE` 提升为仓库根 `LICENSE`（此前仓库根没有许可证文件，开源页面显示不出协议）。
+
+### 保留说明（刻意不删）
+
+- `utility/scripts/ensure_service.sh`：`utility/scripts/deploy.sh` 的 launchd 兜底分支仍在调用它，是活的兜底路径。
+- `utility/db/schema.sql`：`utility/scripts/db_backend.py` 的 `schema_file_path()` 在 SQLite 后端会读它（测试与本地实例用得上）。
+- `docs/e2e-*.json`、`docs/e2e-0.7.2-shots/`：历史验收证据，`docs/CHANGELOG.md` 与 `docs/TESTING.md` 有引用。
+
+### 文档订正：旧库名 / 旧表名 / 旧端口
+
+- `README.en.md`：ini 模板名（`supervisor.dailylog-auth|shop|util.ini.example`）、唯一用户源（`dailylog.user_users`）、长期凭据真相源（`dailylog.user_mcp_apikeys`）、迁移段主键口径，并把 `install-service.sh` 段换成 `status.sh` / `restart.sh` / `deploy_all.sh`。
+- `docs/DESIGN.md`：常驻方式从 LaunchAgent 改为 supervisord + 三个 program 模板。
+- `docs/MYSQL.md`：补迁备份命令（`mysqldump dailylog`，不再指向已删的旧库）。
+- `docs/TESTING.md`：约束改为「不写生产库 `dailylog`」。
+- `docs/api.md`：`/api/health`、`/api/version` 示例对齐真实返回（`dailylog-shop` / `0.8.30`，原为 `shoppinglog-api` / `0.5.3`）。
+- `docs/schema.sql`：头注释从「ShoppingLog 0.2 + `-ushopping` + 旧库名」改为当前口径，并写明业务账号无 DDL 权限、建表走 `dailylog_migrate.py`。
+- `config.example.json`：`database` → `dailylog`，`user` → `dailylog_shop`（否则首次部署会按示例指到旧库）。
+- `utility/docs/API.md`：8089 独立入口 → 8088 单入口 `/utility/` 前缀；`ul_token` → `dailylog_token`；realm 文案。
+- `site/settings.html`、`skill/shopping-log/SKILL.md`、`scripts/server.py`、`utility/auth_server.py`：注释与用户可见文案里的旧库名 / 旧表名 / MCP 服务名统一为 `dailylog`、`user_mcp_apikeys`、`dailylog-shop`。
+- `scripts/status.sh`：8089 探测保留（用于发现残留监听），但输出与注释标明「已下线，非 false 即残留」。
+
+### 验证
+
+- `python3 scripts/run_tests.py`：**246 通过 / 0 失败**（main 80 / utility 123 / mcp 43）
+- `bash scripts/deploy_all.sh --check-only`：`DEPLOY_ALL_OK`
+- `pyflakes`（全仓 `*.py`）：0 告警（除两处刻意保留的 `# noqa`）
+
+---
+
 ## 0.8.30（2027-01-01）
 
 **修复水电费侧长连接污染导致的偶发 405；订正 MCP 端点与旧运行目录口径**

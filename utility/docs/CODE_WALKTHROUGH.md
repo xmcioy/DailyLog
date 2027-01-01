@@ -289,7 +289,7 @@ nginx  →  proxy_pass http://127.0.0.1:8099;
 浏览器 → http://localhost:8089
 ```
 
-> 进程标签与配置路径由 `scripts/deploy.sh` / `scripts/deploy.py` 自动生成（基于 `$HOME`
+> 进程标签与配置路径由 `scripts/deploy.sh` 自动生成（基于 `$HOME`
 > 推导，不硬编码用户名），详见 README「一键部署」。
 
 **源码与运行目录的边界**：

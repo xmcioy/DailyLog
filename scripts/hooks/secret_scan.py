@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""UtilityLog · 提交前敏感信息扫描（git pre-commit hook）
+"""DailyLog · 提交前敏感信息扫描（git pre-commit 第一步）
 
 作用：在 commit 之前扫描暂存区内容，命中敏感模式则阻止提交。
-安装：bash scripts/install_hooks.sh
+由 ``scripts/hooks/pre-commit`` 调用，安装见 ``bash scripts/install-hooks.sh``。
+（0.8.31 前本文件在 ``utility/scripts/pre-commit.py``，与版本号钩子各自安装、
+互相覆盖；现在合并成一个钩子里的两步。）
 
 设计原则：
   - 只拦「明确的私密信息」（真实路径、私域域名、凭据、密钥、明文密码）
@@ -16,32 +18,35 @@ import re
 import subprocess
 import sys
 
-# (正则, 说明) —— 每一项对应一类明确的私密信息
+# 只看配置文件后缀的规则（避免把测试用例里的假口令 / 注册参数当明文密码）
+CONF_EXTS = (".json", ".yaml", ".yml", ".toml", ".conf", ".ini", ".env", ".cnf")
+
+# (正则, 说明, 限定后缀或 None) —— 每一项对应一类明确的私密信息
 PATTERNS = [
     # 本机绝对路径（应改用 $HOME）
-    (r"/Users/[a-zA-Z0-9._-]+/(project|myapp|Desktop|Documents|Downloads|Library)/",
-     "本机绝对路径"),
+    (r"/Users/[a-zA-Z0-9._-]+/(project|myapp|Desktop|Documents|Downloads|Library|RetroArch)/",
+     "本机绝对路径", None),
     # 私有仓库 / 内网域名
     (r"[a-zA-Z0-9-]+\.(hyper\.online|mygt\.[a-z]+)\b",
-     "内网 / 私有仓库域名"),
+     "内网 / 私有仓库域名", None),
     # GitHub / GitLab PAT
     (r"\b(gh[pousr]_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,})\b",
-     "GitHub 访问令牌"),
+     "GitHub 访问令牌", None),
     # 通用 API 密钥
     (r"\bsk-[A-Za-z0-9]{20,}\b",
-     "API 密钥"),
+     "API 密钥", None),
     # 云文档 file_id
     (r"\b(docwx|fileid)[0-9A-Za-z_-]{20,}\b",
-     "云文档 file_id"),
+     "云文档 file_id", None),
     # 私钥块
     (r"BEGIN (RSA |OPENSSH |EC )?PRIVATE KEY",
-     "私钥文件"),
-    # 配置中的明文密码（排除占位符 CHANGE_ME / xxx）
-    (r'"password"\s*:\s*"(?!(CHANGE_ME|<|\$|xxx|your)[^"]{0,20})[^"]{6,}"',
-     "配置文件中的明文密码"),
+     "私钥文件", None),
+    # 配置中的明文密码（排除占位符 CHANGE_ME / CHANGE-ME / xxx / your）
+    (r'"password"\s*:\s*"(?!(CHANGE[-_]ME|<|\$|xxx|your)[^"]{0,20})[^"]{6,}"',
+     "配置文件中的明文密码", CONF_EXTS),
     # 疑似手机号
     (r"\b1[3-9]\d{9}\b",
-     "疑似手机号"),
+     "疑似手机号", None),
 ]
 
 RED = "\033[1;31m"
@@ -73,8 +78,11 @@ def scan(files):
             text = blob.decode("utf-8")
         except UnicodeDecodeError:
             continue  # 二进制文件跳过
+        suffix = ("." + path.rsplit(".", 1)[-1].lower()) if "." in path else ""
         for i, line in enumerate(text.splitlines(), 1):
-            for pat, desc in PATTERNS:
+            for pat, desc, exts in PATTERNS:
+                if exts is not None and suffix not in exts:
+                    continue
                 if re.search(pat, line):
                     hits.append((desc, path, i, line.strip()[:100]))
     return hits

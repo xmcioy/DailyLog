@@ -114,9 +114,6 @@ def check_password_strength(pw, min_len=8, max_len=128):
 # --------------------------------------------------------------------------
 # 会话 token / API Key
 # --------------------------------------------------------------------------
-def new_session_token() -> str:
-    """网页会话 token（登录即轮换，写 user_users.token）。"""
-    return secrets.token_hex(TOKEN_BYTES)
 
 
 def new_apikey() -> str:
@@ -199,26 +196,6 @@ def cookie_from_request(handler, name=COOKIE_NAME):
 def token_from_request(handler):
     """Bearer 优先、再看 Cookie（REST 脚本既可以用登录 token，也可以用 apikey）。"""
     return bearer_from_request(handler) or cookie_from_request(handler)
-
-
-def basic_auth_from_request(handler):
-    """解析 ``Authorization: Basic``，返回 (user, pass) 或 None。
-
-    UtilityLog 历史上支持用「用户名+API Key」走 Basic 调用 CLI 接口，
-    0.7.0 统一凭据后仍保留这个通道（口令即主站 apikey）。
-    """
-    import base64
-    auth = _header(handler, "Authorization")
-    if not auth.lower().startswith("basic "):
-        return None
-    try:
-        raw = base64.b64decode(auth.split(" ", 1)[1].strip()).decode("utf-8", "replace")
-    except Exception:
-        return None
-    if ":" not in raw:
-        return None
-    user, _, pwd = raw.partition(":")
-    return user, pwd
 
 
 # --------------------------------------------------------------------------

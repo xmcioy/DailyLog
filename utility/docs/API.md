@@ -2,7 +2,7 @@
 
 > 版本：0.5.5（2026-10-31）
 > 基准实现：`auth_server.py`（认证网关，`ThreadingHTTPServer`，默认监听 `127.0.0.1:8099`）。
-> 本地访问经 nginx `:8089` 反代到 `:8099`；公网经 Cloudflare Tunnel 暴露。
+> 本地访问经单入口 nginx `:8088` 的 `/utility/` 前缀反代到 `:8099`；公网经 Cloudflare Tunnel 暴露 `:8088`。
 > 本文档与代码同步维护；路由或参数变更时必须同步更新。
 
 ---
@@ -11,7 +11,7 @@
 
 | 项 | 说明 |
 |---|---|
-| 服务地址 | `http://127.0.0.1:8099`（本地直连） / `http://127.0.0.1:8089`（nginx 反代） |
+| 服务地址 | `http://127.0.0.1:8099`（本地直连） / `http://127.0.0.1:8088/utility/`（nginx 单入口反代） |
 | 请求编码 | `application/x-www-form-urlencoded`（登录 / 注册 / 退出为表单 POST） |
 | 响应 | 登录注册类为 302 跳转 + Set-Cookie；`/data.js` 为 JS 赋值语句（`application/javascript`）；静态资源按 mimetype |
 | 会话 | 180 天 HttpOnly Cookie（`ul_token`），持久化于 `api_tokens` 表 |
@@ -35,7 +35,7 @@
 | POST | `/login` | 无需 | 用户名密码登录，成功种 Cookie 并 302 到 `/` |
 | POST | `/register` | 无需 | 注册新用户（PBKDF2 哈希入库），成功即自动登录 |
 | POST | `/logout` | 无需（读取 Cookie） | 吊销 token、清除 Cookie，302 到 `/login.html` |
-| POST | `/mcp` | 必须 | MCP Streamable HTTP 端点（JSON-RPC 2.0）。鉴权同上；推荐 `Authorization: Bearer <API Key>`。与前端共用 nginx `:8089` 端口 |
+| POST | `/mcp` | 必须 | MCP Streamable HTTP 端点（JSON-RPC 2.0）。鉴权同上；推荐 `Authorization: Bearer <API Key>`。挂载在单入口 nginx `:8088` 的 `/utility/` 前缀下 |
 | POST | `/api/bills/upload` | 必须 | 上传账单文件（multipart/form-data），自动解析出草稿（**不落库**），见 4.7 |
 | POST | `/api/families` | 必须 | 新建家庭（JSON `{name}`），重复名称返回 400，见 4.9 |
 | POST | `/api/bills` | 必须 | 账单确认入库（JSON，add_bill 兼容字段；0.5.3 起重复先 409 确认再覆盖），见 4.8；同时服务手工录入 |
@@ -79,7 +79,7 @@
 curl 示例：
 
 ```bash
-curl -i -X POST -d "user=demo&pass=secret123" http://127.0.0.1:8089/login
+curl -i -X POST -d "user=demo&pass=secret123" http://127.0.0.1:8088/login  # 登录走主站统一认证
 ```
 
 ### 4.2 POST /register
@@ -102,7 +102,7 @@ curl 示例：
 ```bash
 curl -i -X POST \
   -d "user=newuser&pass=abcd1234&display_name=新用户" \
-  http://127.0.0.1:8089/register
+  http://127.0.0.1:8088/register  # 注册走主站统一认证
 ```
 
 ### 4.3 POST /logout
@@ -112,7 +112,7 @@ curl -i -X POST \
 curl 示例（携带 Cookie）：
 
 ```bash
-curl -i -X POST -H "Cookie: ul_token=<token>" http://127.0.0.1:8089/logout
+curl -i -X POST -H "Cookie: dailylog_token=<token>" http://127.0.0.1:8088/logout
 ```
 
 ### 4.4 GET /data.js
@@ -151,19 +151,19 @@ window.UTILITY_DATA = {"user":{...},"families":[...],"bills":[...]};
 ```
 
 > `type` 取值为 `water | electric | gas`；三张账单表经 `utility.dump_json()` 统一投影为同一列集（非本表字段为 `null`）。
-> 未登录访问返回 `401`（含 `WWW-Authenticate: Basic realm="UtilityLog Private"`）。
+> 未登录访问返回 `401`（含 `WWW-Authenticate: Basic realm="DailyLog Private"`）。
 
 curl 示例（三种鉴权任选其一）：
 
 ```bash
 # Cookie（登录后）
-curl -b "ul_token=<token>" http://127.0.0.1:8089/data.js
+curl -b "dailylog_token=<token>" http://127.0.0.1:8088/utility/data.js
 
 # Bearer Token（Skill / 脚本推荐）
-curl -H "Authorization: Bearer <token>" http://127.0.0.1:8089/data.js
+curl -H "Authorization: Bearer <token>" http://127.0.0.1:8088/utility/data.js
 
 # Basic
-curl -u demo:secret123 http://127.0.0.1:8089/data.js
+curl -u demo:secret123 http://127.0.0.1:8088/utility/data.js
 ```
 
 ### 4.5 GET 静态资源
@@ -179,15 +179,15 @@ curl -u demo:secret123 http://127.0.0.1:8089/data.js
 
 未登录访问规则：
 
-- `.js` / `.json` / `.css` / 图片类 → `401` + `WWW-Authenticate: Basic realm="UtilityLog Private"`
+- `.js` / `.json` / `.css` / 图片类 → `401` + `WWW-Authenticate: Basic realm="DailyLog Private"`
 - 其它页面类 → `200` 返回 `login.html`（登录页本身无需登录）
 
 ### 4.6 POST /mcp（MCP Streamable HTTP）
 
 MCP（Model Context Protocol）端点，复用 `scripts/mcp_server.py` 的全部 10 个工具
 （add_bill / list_bills / list_families / add_family / update_bill / delete_bill /
-share_family / unshare_family / list_members / get_summary），与前端共用 nginx `:8089`
-同一端口 —— 域名只需转发 8089 即可同时访问网页与 MCP。
+share_family / unshare_family / list_members / get_summary），挂在单入口 nginx `:8088`
+的 `/utility/api/mcp` 路径下 —— 域名只需转发 8088 即可同时访问网页与 MCP。
 
 | 项 | 说明 |
 |---|---|

@@ -82,7 +82,7 @@ class Handler(BaseHTTPRequestHandler):
         """测试用登录垫片：GET /__e2e/login?token=<t>&next=/ 种 Cookie 后 302。"""
         if not SHIM_ON:
             return False
-        from urllib.parse import parse_qs, quote, urlparse
+        from urllib.parse import parse_qs, urlparse
         u = urlparse(self.path)
         if u.path != "/__e2e/login":
             return False

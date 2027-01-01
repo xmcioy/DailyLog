@@ -213,7 +213,8 @@ CREATE TABLE IF NOT EXISTS user_settings (
 );
 
 -- 迁移说明：0.2 已为 families 与 bills_* 增加 user_id 列（正式 DDL 见上）
--- 旧库升级请使用 db/migrations/migrate_multiuser.py（自动备份 + ALTER + 数据归属）
+-- 旧库升级由 scripts/dailylog_migrate.py（管理凭据，幂等）负责；
+-- 0.8.31 删除了 0.1→0.2 的一次性迁移脚本 migrate_multiuser.py（旧裸表名，已无适用库）。
 
 -- ------------------------------------------------------------
 -- 家庭成员表（家庭共享）

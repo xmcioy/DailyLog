@@ -12,10 +12,8 @@ UtilityLog 水电气账单数据管理脚本（0.3 双后端版）
 auth_server 启动横幅、部署脚本、文档都从它取（避免多处各写各的、越改越乱）。
 """
 import argparse
-import hashlib
 import json
 import os
-import secrets
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -210,20 +208,6 @@ def visible_family_ids(user):
             "LEFT JOIN util_family_members m ON m.family_id = f.id "
             "WHERE f.user_id = ? OR m.user_id = ? ORDER BY f.id",
             (uid, uid)).fetchall()
-        return [r["id"] for r in rows]
-    finally:
-        conn.close()
-
-
-def owned_family_ids(user):
-    """该用户「拥有」的家庭 id（用于共享管理权限：只有拥有者能增删成员）"""
-    uid = user_id_by_name(user)
-    if uid is None:
-        return []
-    conn = get_conn()
-    try:
-        rows = conn.execute(
-            "SELECT id FROM util_families WHERE user_id=? ORDER BY id", (uid,)).fetchall()
         return [r["id"] for r in rows]
     finally:
         conn.close()
@@ -633,28 +617,6 @@ def _tiers_for(conn, btype, bid):
     return out
 
 
-def load_bill_tiers(bid, btype=None, conn=None):
-    """对外读取接口：未指定 btype 时按三表探测（id 跨表冲突则返回空）。
-
-    MCP / 网页回读用；返回 [] 表示该账单没有分档数据。
-    """
-    own = conn is None
-    c = conn or get_conn()
-    try:
-        types = (btype,) if btype else VALID_TYPES
-        if btype is None:
-            hits = [t for t in types
-                    if c.execute("SELECT 1 FROM util_bill_tiers WHERE bill_type=? AND bill_id=?"
-                                 " LIMIT 1", (t, bid)).fetchone()]
-            if len(hits) != 1:
-                return []
-            types = (hits[0],)
-        return _tiers_for(c, types[0], bid)
-    finally:
-        if own:
-            c.close()
-
-
 def _tier_surcharge_sum(tiers):
     if not tiers:
         return None
@@ -958,7 +920,7 @@ def update_bill(bid, user=None, btype=None, warn_sink=None, **fields):
     # 账期字段改名后需纳入可写白名单
     allowed = set(TABLE_FIELDS.get(btype, [])) | {"bill_month"}
     # 校验操作者存在，避免 user_id=NULL 导致静默无操作
-    uid = require_user(user, "update")
+    require_user(user, "update")
     table, row = find_bill_table(bid, user, btype)
     if table is None:
         hits = _bill_type_candidates(bid, user)
@@ -1047,7 +1009,7 @@ def delete_bill(bid, user=None, btype=None):
     返回值供 MCP 层判断真实结果 —— 只有 print 的话上层会误判为成功。
     """
     # 校验操作者存在，避免 user_id=NULL 导致静默无操作
-    uid = require_user(user, "delete")
+    require_user(user, "delete")
     table, row = find_bill_table(bid, user, btype)
     if table is None:
         hits = _bill_type_candidates(bid, user)

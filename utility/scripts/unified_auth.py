@@ -373,7 +373,6 @@ def change_password(username, old_password, new_password):
     return False, msg, None
 
 
-
 # ---------------------------------------------------------------- 映射表
 
 def remember(user):
@@ -424,28 +423,6 @@ def _upsert(conn, user):
         "UPDATE util_unified_users SET username=?, display_name=?, is_active=? WHERE id=?",
         (name, disp, active, uid),
     )
-
-
-def unified_user_by_name(username):
-    """按用户名取统一身份（先查映射表，再退回历史 users 表）。"""
-    if not username:
-        return None
-    conn = db_backend.get_conn()
-    try:
-        row = conn.execute(
-            "SELECT id, username, display_name, is_active FROM util_unified_users WHERE username=?",
-            (username,),
-        ).fetchone()
-        if row is not None:
-            return dict(row)
-        # 兜底：映射表还没被懒同步命中（例如迁移脚本尚未执行的历史账号）
-        row = conn.execute(
-            "SELECT id, username, display_name, is_active FROM user_users WHERE username=?",
-            (username,),
-        ).fetchone()
-        return dict(row) if row is not None else None
-    finally:
-        conn.close()
 
 
 def unified_user_by_id(uid):

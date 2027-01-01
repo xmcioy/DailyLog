@@ -71,7 +71,6 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import db_backend  # noqa: E402
-import unified_auth  # noqa: E402
 from unified_auth import internal_token, shopping_base  # noqa: E402
 
 EXIT_OK = 0

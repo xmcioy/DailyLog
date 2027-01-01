@@ -74,7 +74,7 @@ def main():
             print("[初始化] 没有可用用户，跳过数据归属")
             return
         admin_id, token, admin_name = row
-        n = conn.execute("UPDATE shop_items SET user_id=? WHERE user_id IS NULL",
+        conn.execute("UPDATE shop_items SET user_id=? WHERE user_id IS NULL",
                          (admin_id,)).fetchone()
         # 默认设置（清理旧模型配置键，仅保留非模型配置项）
         conn.execute("INSERT OR IGNORE INTO shop_settings (skey, value) VALUES ('allow_register', '0')")

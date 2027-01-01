@@ -1,7 +1,8 @@
--- ShoppingLog 0.2 完整建表语句
--- SQLite 可直接执行：sqlite3 data/shopping.db < docs/schema.sql
--- MySQL 可直接执行：mysql -h127.0.0.1 -P9306 -ushopping -p shoppinglog < docs/schema.sql
--- 推荐方式：运行 scripts/migrate.py（幂等，自动适配双引擎）
+-- DailyLog 主站完整建表语句（shop_* / user_* 前缀，表结构唯一权威源）
+-- SQLite 可直接执行：sqlite3 <SHOPLOG_ROOT>/data/shopping.db < docs/schema.sql
+-- MySQL 由管理凭据执行：python3 scripts/dailylog_migrate.py --database dailylog
+--   （业务账号 dailylog_shop 无 DDL 权限，这是设计意图，不要用业务账号建表）
+-- 推荐方式：运行 scripts/migrate.py（幂等，自动适配双引擎；服务启动时也会幂等执行）
 
 -- 用户表
 CREATE TABLE IF NOT EXISTS user_users (

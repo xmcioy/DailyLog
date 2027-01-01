@@ -7,7 +7,7 @@
 # 本脚本只读（不 restart、不 kill、不写任何文件），一条命令给出全貌：
 #
 #   · supervisord 托管状态与进程号
-#   · 端口监听（8787 / 8099 / 8088 / 8089）
+#   · 端口监听（8787 / 8099 / 8088；8089 旧入口 0.8 起下线，非 false 即残留监听）
 #   · 版本（源码 VERSION / 主站 /api/version / 单入口 /api/version）
 #   · 单入口两个 Tab 与统一登录页可达性
 #   · 两站 MCP 鉴权（无 Key 时验 401；有 Key 时验 initialize）
@@ -124,7 +124,7 @@ echo "=== 端口 ==="
 echo "  8787/主站  : ${SHOP_PORT} listening=$(port_bool "$SHOP_PORT")"
 echo "  8099/水电费: ${UTIL_PORT} listening=$(port_bool "$UTIL_PORT")"
 echo "  8088/单入口: ${WEB_PORT} listening=$(port_bool "$WEB_PORT")"
-echo "  8089/旧入口: ${NGINX_PORT} listening=$(port_bool "$NGINX_PORT")"
+echo "  8089/旧入口: ${NGINX_PORT} listening=$(port_bool "$NGINX_PORT")（已下线，非 false 即有残留监听）"
 
 echo "=== 两个 Tab 与统一登录 ==="
 echo "  /login.html        : ${LOGIN_CODE}（期望 200）"

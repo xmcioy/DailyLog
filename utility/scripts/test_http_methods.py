@@ -190,7 +190,7 @@ def probe_keepalive_poison(base, label):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("-v", "--verbose", action="store_true")
-    args = ap.parse_args()
+    ap.parse_args()
 
     tmp = Path(tempfile.mkdtemp(prefix="sl_http_methods_"))
     procs = []

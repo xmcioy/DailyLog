@@ -15,8 +15,6 @@ import re
 import subprocess
 from pathlib import Path
 
-import shop  # 复用 NUTRI_ALIAS / parse_nutrition
-
 APP_DEFAULT = Path(os.environ.get("SHOPLOG_APP", Path.home() / "myapp" / "dailylog" / "shop"))
 OCR_BIN_NAME = "ocr_vision"
 

@@ -1,9 +1,13 @@
 #!/bin/bash
 # =============================================================================
-# ShoppingLog git pre-commit：确保「每次提交版本号都前进」
+# DailyLog git pre-commit：敏感信息扫描 + 版本号前进
 #
-# 规则：本次提交若没手动改过 VERSION，就自动递增第三位（patch）并把它加入提交。
-#      想升第二位/第一位，请先 `bash scripts/bump_version.sh minor` 再提交，
+# 两件事，缺一不可（0.8.31 起合并为单一钩子）：
+#   1. 敏感信息扫描 —— 调用 scripts/hooks/secret_scan.py，命中真实路径 / 凭据 /
+#      私钥 / 明文密码即阻止提交。此前它由 utility/scripts/install_hooks.sh
+#      单独安装，两个钩子装同一路径会互相覆盖，等于其中一个永远不生效。
+#   2. 版本号前进 —— 本次提交若没手动改过 VERSION，就自动递增第三位（patch）并
+#      加入提交。想升第二位/第一位，先 `bash scripts/bump_version.sh minor` 再提交，
 #      钩子发现 VERSION 已经变过就会放手，不会覆盖你的选择。
 #
 # 安装：bash scripts/install-hooks.sh
@@ -14,6 +18,17 @@ REPO="$(git rev-parse --show-toplevel 2>/dev/null || true)"
 [ -n "$REPO" ] || exit 0
 cd "$REPO"
 
+# ---------- 1. 敏感信息扫描 ----------
+if [ -f "$REPO/scripts/hooks/secret_scan.py" ]; then
+  PY_SCAN="$(command -v python3 || true)"
+  if [ -n "$PY_SCAN" ]; then
+    "$PY_SCAN" "$REPO/scripts/hooks/secret_scan.py" || exit 1
+  else
+    echo "[pre-commit] 未找到 python3，跳过敏感信息扫描" >&2
+  fi
+fi
+
+# ---------- 2. 版本号前进 ----------
 [ -f VERSION ] || exit 0
 
 # 已把 VERSION 加进这次提交 → 交给开发者（说明本次是手动定版本）

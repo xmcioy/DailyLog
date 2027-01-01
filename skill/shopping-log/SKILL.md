@@ -1,11 +1,11 @@
 ---
 name: shopping-log-recorder
-description: 记录老板的购物信息到本地购物知识库。触发场景：用户发来购买信息（文字/图片/聊天记录截图/订单截图/营养成分表/配料表），说"记录一下""我买了""帮我记一笔"等；或用户查询购物记录、要求统计/汇总。若用户提供了营养成分表或配料表，一并记录并给出分析建议。数据统一经 shoppinglog MCP 写入，禁止直连数据库/脚本。
+description: 记录老板的购物信息到本地购物知识库。触发场景：用户发来购买信息（文字/图片/聊天记录截图/订单截图/营养成分表/配料表），说"记录一下""我买了""帮我记一笔"等；或用户查询购物记录、要求统计/汇总。若用户提供了营养成分表或配料表，一并记录并给出分析建议。数据统一经 dailylog-shop MCP 写入，禁止直连数据库/脚本。
 ---
 
 # 购物记录技能（shopping-log-recorder）
 
-**一条链路**：图片/文字 → `shoppinglog` MCP 落库（服务端自动算健康分、自动重建站点）→ 本地 Markdown 留档 → 腾讯文档覆盖同步 → 回复摘要。
+**一条链路**：图片/文字 → `dailylog-shop` MCP 落库（服务端自动算健康分、自动重建站点）→ 本地 Markdown 留档 → 腾讯文档覆盖同步 → 回复摘要。
 
 ## 0. 四条铁律
 
@@ -16,10 +16,10 @@ description: 记录老板的购物信息到本地购物知识库。触发场景�
 
 ## 1. 固定位置（不可更改）
 
-- 知识库根目录：`/Users/meria/Documents/ShoppingLog`
+- 知识库根目录：`~/Documents/ShoppingLog`（`$HOME` 由运行环境解析，勿写死用户名）
 - 条目：`<根>/entries/YYYY-MM-DD-<编号>-<商品名>.md`，索引：`<根>/index.md`
 - 图片：由 MCP `upload_images` 归档到网站 `images/YYYY-MM/`，**本地不再另存一份**，Markdown 里直接引用返回的路径
-- 网站/服务：运行目录 `/Users/meria/myapp/dailylog/shop`，源码 `/Users/meria/project/DailyLog`
+- 网站/服务：运行目录 `~/myapp/dailylog/shop`，源码 `~/project/DailyLog`
 - 腾讯文档：`我的购物记录`，file_id `OxaSMtqlHMaI`
 
 ## 2. 录入流程

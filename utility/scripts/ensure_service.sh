@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # ============================================================
-# UtilityLog 服务守护（0.5.5）
+# DailyLog 水电费服务守护（dailylog-util）
 #
-# 用途：launchd 注册不了的环境（SSH / CI / agent 会话没有 GUI 上下文），
-#       由 cron 每 2 分钟调用一次，发现服务没在听就拉起来。
+# 用途：supervisor / launchd 都不可用的环境（SSH / CI / agent 会话没有 GUI
+#       上下文），由 cron 每 2 分钟调用一次，发现服务没在听就拉起来。
 #       服务正常时本脚本立即退出，不做任何操作。
 #
 # 0.5.4 supervisord 托管适配：
@@ -24,9 +24,11 @@ APP_DIR="${UL_APP_DIR:-$HOME/myapp/dailylog/util}"
 PORT="${UL_AUTH_PORT:-8099}"
 LOG="$APP_DIR/auth_server.log"
 PIDFILE="$APP_DIR/.auth_server.pid"
-# 中心化 supervisord（与 ShoppingLog 同一约定：~/myapp/supervisor，服务 ini 在 conf.d/）
+# 中心化 supervisord（与主站同一约定：~/myapp/supervisor，服务 ini 在 conf.d/）
 SUP_CONF="${UL_SUPERVISOR_CONF:-$HOME/myapp/supervisor/supervisord.conf}"
-SUP_PROG="utilitylog"
+# 程序名必须与 conf.d/dailylog-util.ini 的 [program:dailylog-util] 一致。
+# 0.8 改名前这里写的是 utilitylog，会让兜底逻辑指向一个不存在的 program。
+SUP_PROG="${UL_SUP_PROG:-dailylog-util}"
 
 # Python 解释器（与 deploy.sh 同一策略：统一 3.14，回退系统 python3）
 resolve_python() {

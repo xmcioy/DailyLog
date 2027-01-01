@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """0.7.2 全站统一顶栏端到端验证（真实浏览器渲染，非静态猜测）
 
-拓扑（全部本机临时端口，不碰线上 8787/8099/8088/8089）：
+拓扑（全部本机临时端口，不碰线上 8787/8099/8088）：
     18088  单入口反代（模拟 docs/nginx.single-entry.conf.example 路由）
       ├─ /utility/... → 127.0.0.1:18099  (utility/auth_server.py，剥前缀)
       └─ 其余          → 127.0.0.1:18787  (scripts/server.py，主站 API)
@@ -405,7 +405,7 @@ def main():
     for port in (SHOP_PORT, UTIL_PORT, PORT):
         if port_busy(port):
             print(f"[中止] 端口 {port} 已被占用，可能有残留测试进程；"
-                  f"请先停掉再跑（不会去杀线上 8787/8099/8088/8089）", flush=True)
+                  f"请先停掉再跑（不会去杀线上 8787/8099/8088）", flush=True)
             return 1
 
     if not seed_and_start():

@@ -275,7 +275,7 @@ def t_auth_required(s):
 
 @case("注册：密码强度不足应被拒")
 def t_register_weak(s):
-    c = s.make_user("admin_boot", "Admin@12345", admin=True)
+    s.make_user("admin_boot", "Admin@12345", admin=True)
     for pw, why in [("123", "太短"), ("12345678", "纯数字"),
                     ("abcdefgh", "纯字母"), ("aaaaaaaa", "重复字符")]:
         code, d = s.post("/api/register", {"username": "u_" + pw, "password": pw})
@@ -1920,7 +1920,7 @@ def t_grade_bands_consistent(s):
 
 @case("MCP：add_item 分类必填、非法值被拒、「食品」归一为「食物」")
 def t_mcp_category_required(s):
-    tok = s.make_user("cat1", "Cat@123456")
+    s.make_user("cat1", "Cat@123456")
     key = s.apikey_of("cat1")
 
     def call(arguments):

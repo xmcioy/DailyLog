@@ -394,13 +394,13 @@ SHOPLOG_ADMIN_PASSWORD='YourStr0ng!Pass' python3 scripts/migrate.py
 **让服务常驻（推荐）**：
 
 ```bash
-bash scripts/install-service.sh            # 注册 macOS LaunchAgent：开机自启 + 崩溃自动拉起
-bash scripts/install-service.sh --status   # 查看状态
-bash scripts/install-service.sh --uninstall
+cp docs/supervisor.dailylog-shop.ini.example ~/myapp/supervisor/conf.d/dailylog-shop.ini
+bash scripts/deploy_all.sh                 # 两侧部署 + 健康检查（--check-only 只体检）
+bash scripts/status.sh                     # 版本 / supervisord / 端口 / 两个 Tab / MCP 冒烟
 ```
 
-脚本会自动挑选「装了 pymysql 的解释器」（MySQL 模式必需），并在注册前停掉占用端口的旧进程。
-`launchctl` 在受限沙箱里会返回 `Bootstrap failed: 5: Input/output error`，必须在普通终端执行。
+0.8 起进程统一由中心化 supervisord 托管（三个 program，见 `docs/supervisor.dailylog-*.ini.example`），
+启动器会自动挑选「装了 pymysql 的解释器」（MySQL 模式必需），并在注册前停掉占用端口的旧进程。
 
 引擎选择：`config.local.json`（`db.engine`）或环境变量 `SHOPLOG_DB_ENGINE=sqlite|mysql`；缺省 SQLite。
 

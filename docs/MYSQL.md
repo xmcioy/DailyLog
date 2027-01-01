@@ -162,7 +162,7 @@ python3 scripts/verify_db_migration.py ... --map items=shop_items --ignore-cols 
 | 新库有、旧库无 | 切流后的正常新增 | 无需处理 |
 | 内容不同 | 可能是切库后的人工订正 | 以业务口径为准，别盲目回滚旧值 |
 
-补迁前先备份：`mysqldump --single-transaction --databases shoppinglog utilitylog > backup.sql`。
+补迁前先备份目标库：`mysqldump --single-transaction dailylog > backup.sql`。
 旧库确实要删时，保留 dump 至少一个发布周期，删除后确认 `SHOW DATABASES` 里没有残留。
 
 ## 10. 常见故障

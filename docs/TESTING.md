@@ -55,7 +55,7 @@ SHOPLOG_API_TOKEN=<网页设置里的 API Token> bash scripts/deploy.sh
 **临时端口 + 独立测试库**上跑一遍真实 HTTP 端到端，不允许只写结论。
 
 约束：不 reload / restart 线上 nginx 与 supervisor，不改 `/opt/homebrew/etc/nginx/servers/` 生效配置，
-不写生产库 `shoppinglog` / `utilitylog`。
+不写生产库 `dailylog`。
 
 ```bash
 # 1. 从生产库只读复制出独立 SQLite 测试库（主站 + 水电费各一份），并写不含真实凭据的测试配置

@@ -107,14 +107,14 @@
 ### GET /api/health
 无需鉴权。存活探针，供 deploy.sh / nginx 使用。`version` 读自仓库根 `VERSION` 文件。
 ```
-200 {"ok": true, "service": "shoppinglog-api", "version": "0.5.3"}
+200 {"ok": true, "service": "dailylog-shop", "version": "0.8.30"}
 ```
 
 ### GET /api/version
 无需鉴权（页面与静态资源整体放行，nginx 不再做页面级 `auth_request`）。只返回版本号，供网页右下角徽标与
 `deploy.sh` 判断「线上到底跑到哪了」。版本号唯一来源是仓库根 `VERSION` 文件。
 ```
-200 {"ok": true, "service": "shoppinglog-api", "version": "0.5.3"}
+200 {"ok": true, "service": "dailylog-shop", "version": "0.8.30"}
 ```
 
 ### 商品与购买记录（0.6.2 起）

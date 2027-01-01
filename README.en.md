@@ -18,9 +18,9 @@ No page duplicates that user area any more, so logging out has exactly one entry
 
 | Path | Contents |
 |---|---|
-| `scripts/` `site/` | Shopping-log backend (8787) and static pages |
+| `scripts/` `site/` | DailyLog shopping backend (8787) and static pages |
 | `utility/` | The utilities subsystem, the former UtilityLog repo merged in (with its own `scripts/` `site/` `db/` `docs/`) |
-| `docs/` | Main-site docs; `docs/nginx.single-entry.conf.example` and `docs/supervisor.utilitylog.ini.example` are the single-entry templates |
+| `docs/` | Main-site docs; `docs/nginx.single-entry.conf.example` and `docs/supervisor.dailylog-util.ini.example` are the single-entry templates |
 | `utility/docs/` | Utilities subsystem docs |
 
 `utility/` keeps the full UtilityLog history (`git log -- utility/` shows 40 commits), so old blame
@@ -35,13 +35,14 @@ Only one port is exposed (8088 in the examples); nginx routes by prefix:
 - everything else → shopping-log static files (main-site root).
 
 See [docs/nginx.single-entry.conf.example](docs/nginx.single-entry.conf.example), plus
-[docs/supervisor.shoppinglog.ini.example](docs/supervisor.shoppinglog.ini.example) and
-[docs/supervisor.utilitylog.ini.example](docs/supervisor.utilitylog.ini.example) for process supervision.
+[docs/supervisor.dailylog-auth.ini.example](docs/supervisor.dailylog-auth.ini.example),
+[docs/supervisor.dailylog-shop.ini.example](docs/supervisor.dailylog-shop.ini.example) and
+[docs/supervisor.dailylog-util.ini.example](docs/supervisor.dailylog-util.ini.example) for process supervision.
 
 ## Unified users
 
-- **`shoppinglog.users` is the only user source.** The utilities backend does not join across databases
-  (its MySQL account has no access to `shoppinglog`); it calls the main site over loopback
+- **`dailylog.user_users` is the only user source.** The utilities backend does not join across prefixes
+  (its MySQL account `dailylog_util` only holds `util_*` grants); it calls the main site over loopback
   (`/api/me`, `/api/auth/verify-password`) with a shared `X-Internal-Token`.
 - **The cookie is `shopping_token`** (`Path=/`) and both tabs accept it. The legacy `ul_token` is only
   cleared on logout and is no longer accepted.
@@ -51,7 +52,7 @@ See [docs/nginx.single-entry.conf.example](docs/nginx.single-entry.conf.example)
 - Both password formats verify: main-site 3-part `pbkdf2_sha256$salt$hash` and legacy UtilityLog 4-part
   `pbkdf2_sha256$iters$salt$hash`.
 - **Long-lived credentials (MCP / CLI API keys) are also single-source**: since 0.7.1
-  `shoppinglog.mcp_apikeys` is the only truth. The UtilityLog backend sends every `Bearer` token to
+  `dailylog.user_mcp_apikeys` is the only truth. The UtilityLog backend sends every `Bearer` token to
   `/api/auth/verify-apikey` on the main site; its local `mcp_apikeys` / `api_tokens` are kept for the
   record only and no longer authenticate anything. Both `/api/apikeys*` endpoints are the same API
   (UtilityLog proxies to the main site), so creating or revoking a key in either tab takes effect on
@@ -60,7 +61,8 @@ See [docs/nginx.single-entry.conf.example](docs/nginx.single-entry.conf.example)
 ## Migrating existing data (old UtilityLog ids → unified ids)
 
 Before 0.7.0 the utilities tables (`families`, `bills_*`, `api_tokens`, `user_settings`, ...) stored the
-**old `utilitylog.users.id`**; from 0.7.0 on they must equal the **main-site `shoppinglog.users.id`**.
+**old `utilitylog.users.id`**; from 0.7.0 on they must equal the **main-site user id**, which since 0.8 is
+`dailylog.user_users.id`.
 A mismatch shows up as "logged in but my families and bills are gone".
 
 ```bash
@@ -128,20 +130,19 @@ nohup python3 scripts/server.py --port 8787 >> logs/server.log 2>&1 &
 #    listening on 8088: static pages + /api/* proxy; /api/mcp passes Authorization through
 
 # 5. keep it running (recommended: supervisord - autostart + crash recovery)
-cp docs/supervisor.shoppinglog.ini.example ~/myapp/supervisor/conf.d/shoppinglog.ini   # adjust paths
+cp docs/supervisor.dailylog-shop.ini.example ~/myapp/supervisor/conf.d/dailylog-shop.ini  # adjust paths
 supervisorctl -c ~/myapp/supervisor/supervisord.conf reread && update
-supervisorctl -c ~/myapp/supervisor/supervisord.conf status shoppinglog   # should be RUNNING
+supervisorctl -c ~/myapp/supervisor/supervisord.conf status dailylog-shop  # should be RUNNING
 
-# 5b. no supervisord? fall back to macOS ~/Library/LaunchAgents
-bash scripts/install-service.sh            # writes the plist and registers it. Run this in a normal
-                                            # terminal: launchctl fails with Input/output error in a sandbox
-bash scripts/install-service.sh --status    # state = running means supervised
-bash scripts/install-service.sh --uninstall # disable autostart
+# 5b. health check / status / restart (all three programs)
+bash scripts/status.sh                      # version, supervisord, ports, both tabs, MCP smoke
+bash scripts/restart.sh                     # restart dailylog-auth -> dailylog-shop -> dailylog-util in order
 ```
 
 Once supervised it restarts after crashes and comes back after login/reboot.
-Upgrades are just `bash scripts/deploy.sh` - it detects the supervisor (supervisord > LaunchAgent >
-double-fork) and restarts the service the right way instead of leaving an unmanaged process behind.
+Upgrades are just `bash scripts/deploy_all.sh` (both subsystems) or `bash scripts/deploy.sh` (main site
+only) - both are thin wrappers over `shared/deploy_common.sh` and restart through supervisord instead of
+leaving an unmanaged process behind.
 
 Open `http://localhost:8088`. On first deploy an admin account is created and written to
 `data/INITIAL_ADMIN.txt` — change the password and delete that file right after login.

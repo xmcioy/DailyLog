@@ -17,7 +17,7 @@
 认证通道（三条，全部指向统一 users 表）
   - Cookie：``dailylog_token``（用户体系进程签发，Path=/ 所以 /utility/ 自动带上）；
             兼容读取旧 ``ul_token``，登录态本身由主站 /api/me 校验
-  - Bearer：主站 shoppinglog.mcp_apikeys 签发的长期 Key（全站唯一凭据源，
+  - Bearer：主站 dailylog.user_mcp_apikeys 签发的长期 Key（全站唯一凭据源，
             购物记录与水电费共用同一把；本库不再自建 Key 表）
   - Basic ：委托主站 /api/auth/verify-password 校验（回环 + 共享密钥）
 
@@ -35,13 +35,11 @@ import email.policy
 import json
 import os
 import re
-import secrets
 import sys
 import threading
 import time
 import traceback
 import urllib.parse
-import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -120,7 +118,7 @@ def ensure_auth_tables():
     """确保 user_settings / unified_users 存在（启动时调用）
 
     0.8.7：本地 api_tokens 与 mcp_apikeys 已下线 —— 全站凭据唯一真相是主站的
-    shoppinglog.mcp_apikeys，两个服务共用同一把 Key，本地只保留会话/映射所需的表。
+    dailylog.user_mcp_apikeys，两个服务共用同一把 Key，本地只保留会话/映射所需的表。
 
     注意：本地 ``users`` 表自 0.7.0 起**不再是认证源**（认证统一走 ShoppingLog）。
     这里仍保留它的 DDL，只是为了让老库升级时表结构一致、历史数据可查；
@@ -196,7 +194,7 @@ def ensure_auth_tables():
 
 
 # ---------------- 用户与 Token 存取 ----------------
-# 0.7.0 起用户表只有一份（shoppinglog.users）。本进程不再持有 password_hash，
+# 0.7.0 起用户表只有一份（今 dailylog.user_users）。本进程不再持有 password_hash，
 # 也不再提供 hash_password / verify_password / create_user —— 保留一份「本地校验」
 # 只会诱导后来者写出「在 utilitylog 库改密码」这种改了却不生效的代码。
 # 需要用户信息一律用 unified_auth.unified_user_by_id / _by_name / list_unified_users。
@@ -351,15 +349,6 @@ def send_data_js(handler, uid, username):
                            cache_control="no-store")
 
 
-def _now_str():
-    """跨后端统一时间字面量：SQLite 与 MySQL 都按 'YYYY-MM-DD HH:MM:SS' 存取。
-
-    业务 SQL 一律用 ? 传本值，禁止在 SQL 里写 datetime('now','localtime') / NOW()，
-    这样才能同一份 SQL 同时跑 SQLite 与 MySQL（无需方言翻译）。
-    """
-    return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime())
-
-
 # 允许读取的额外根目录（运行期产物所在处，不在站点目录内）
 # 账单截图放在 <APP_DIR>/images/，站点通过 site/images 软链访问。
 # 软链指向站点目录之外，若按解析后的真实路径做边界检查会被误判越界，
@@ -475,7 +464,7 @@ class Handler(BaseHTTPRequestHandler):
             self._proxy_to_shopping("POST", path, purge_on_write=(path == "/api/apikeys/delete"))
             return
 
-        # MCP Streamable HTTP 端点（与前端共用 8089 端口，鉴权同 API）
+        # MCP Streamable HTTP 端点（/utility/api/mcp，鉴权同 API）
         # 0.7.1：同时接受 /mcp（本站历史对外路径 /utility/mcp）与 /api/mcp
         # （与主站路径一致，客户端两站可共用同一套 URL 规则）。
         if path in ("/mcp", "/api/mcp"):
@@ -1096,7 +1085,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path.endswith((".js", ".json", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".ico", ".css")):
             shared_http.send_empty(
-                self, 401, extra_headers={"WWW-Authenticate": 'Basic realm="UtilityLog Private"'})
+                self, 401, extra_headers={"WWW-Authenticate": 'Basic realm="DailyLog Private"'})
         else:
             # 0.7.0：不再有本站登录页，302 到统一登录页（带 next 回跳）
             send_login_page(self, public_path(path))

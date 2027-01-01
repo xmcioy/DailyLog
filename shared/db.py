@@ -36,7 +36,6 @@
 同一个实现、一个开关，而不是两套代码。
 """
 
-import os
 import re
 import sqlite3
 from pathlib import Path
@@ -538,7 +537,3 @@ def _bills_like_tables(spec):
     """需要补列的表：只对包含在 required_tables 里的表补（水电费是 bills_*）。"""
     return [t for t in spec.required_tables if t.startswith("bills_")]
 
-
-def reset_schema_cache():
-    """测试用：清空「表已就绪」缓存。"""
-    _SCHEMA_OK.clear()

@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """0.7.1 全站统一 MCP / CLI 凭据端到端验证（真实执行，非模拟）
 
-拓扑（全部本机临时端口，不碰线上 8787/8099/8088/8089）：
+拓扑（全部本机临时端口，不碰线上 8787/8099/8088）：
     18088  单入口反代（模拟 docs/nginx.single-entry.conf.example 路由）
       ├─ /utility/... → 127.0.0.1:18099  (utility/auth_server.py，剥前缀)
       └─ 其余          → 127.0.0.1:18787  (scripts/server.py，主站 API)
@@ -180,7 +180,7 @@ def seed_legacy_key():
 
 
 def local_util_keys():
-    """测试副本里 utilitylog 本地待收编的明文 Key（测试库专用）。"""
+    """测试副本里水电费侧待收编的历史明文 Key（测试库专用）。"""
     rows = sql(UTIL_DB, "SELECT api_key FROM user_mcp_apikeys WHERE is_active=1")
     keys = [r[0] for r in rows]
     rows = sql(UTIL_DB, "SELECT token FROM api_tokens WHERE scope='api'")
@@ -243,7 +243,6 @@ def main():
     rec("C1", "导入脚本 --dry-run", "rc=0 且列出待导入、未写库",
         f"rc={rc} 待导入行={outp.count('待导入')}", rc == 0 and "计划导入" in outp)
 
-    before = len(sql(UTIL_DB, "SELECT id FROM user_imported_apikeys")) if _has_ledger() else 0
     rc, outp, errp = run_script("import_local_apikeys.py", [])
     save("import-apikeys-apply.txt", outp + errp)
     rec("C2", "导入脚本真跑", "rc=0 且备份生成、逐条导入成功",

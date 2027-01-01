@@ -33,15 +33,11 @@ ShoppingLog 0.2 多用户 API 服务（本地常驻，仅监听 127.0.0.1，由 
 
 import argparse
 import base64
-import hashlib
-import hmac
-import io
 import json
 import mimetypes
 import os
 import re
 import secrets
-import uuid
 import subprocess
 import sys
 import time
@@ -1862,7 +1858,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(409, {"ok": False, "error": "用户名已存在"})
             token = secrets.token_hex(TOKEN_BYTES)
             apikey = secrets.token_hex(TOKEN_BYTES)
-            cur = conn.execute(
+            conn.execute(
                 "INSERT INTO user_users (username, password_hash, display_name, token, apikey, is_admin, created_at) "
                 "VALUES (?,?,?,?,?,0,?)",
                 (username, hash_password(password), username, token, apikey, now_str()),
@@ -1923,7 +1919,7 @@ class Handler(BaseHTTPRequestHandler):
     def _handle_internal_verify_password(self):
         """给同机 UtilityLog 进程用的**只校验、不签发**接口。
 
-        为什么需要它：统一用户体系后 Basic 认证必须校验 shoppinglog.users，
+        为什么需要它：统一用户体系后 Basic 认证必须校验 dailylog.user_users，
         而 UtilityLog 的库账号读不到这个库（也不该为了认证去开跨库权限）。
         三条防线，缺一不可：
 
@@ -2059,8 +2055,8 @@ class Handler(BaseHTTPRequestHandler):
     def _handle_internal_import_apikey(self):
         """把水电费库里的历史 Key 收编进主站（0.7.1 迁移专用，回环 + 共享密钥）。
 
-        为什么要这个接口：水电费的库账号 ``ul_app`` 没有 shoppinglog 库权限，
-        导入脚本读不到也写不了 ``shoppinglog.mcp_apikeys``，只能由主站代写。
+        为什么要这个接口：水电费的库账号 ``dailylog_util`` 没有 ``user_*`` 表权限，
+        导入脚本读不到也写不了 ``dailylog.user_mcp_apikeys``，只能由主站代写。
 
         幂等：``api_key`` 已存在直接返回 ``existed``，不重复插入、不改动原记录
         （重复执行导入脚本应当是空操作）。返回 ``id`` 便于脚本记录回滚点。
@@ -2110,7 +2106,7 @@ class Handler(BaseHTTPRequestHandler):
 
         用途：UtilityLog 的历史数据里 ``user_id`` 指向旧库 user_users.id，
         迁移时要按 username 对齐到本库 user_users.id。运行账号 ul_app 没有
-        shoppinglog 库权限，所以由本进程代读，脚本拿结果做重映射。
+        ``user_*`` 表权限，所以由本进程代读，脚本拿结果做重映射。
 
         只返回 id / username / display_name / is_active，绝不返回
         password_hash 或 token —— 即使内部通道被滥用也拿不到凭据。

@@ -84,8 +84,8 @@ def post(payload, timeout=180):
         raise RuntimeError(f"HTTP {e.code}: {detail}")
     except urllib.error.URLError as e:
         raise RuntimeError(
-            f"连不上 {API_URL}：{e.reason}。确认 ShoppingLog 服务已启动"
-            f"（bash scripts/deploy.sh 或 install-service.sh）。"
+            f"连不上 {API_URL}：{e.reason}。确认 DailyLog 服务已启动"
+            f"（bash scripts/deploy_all.sh 或 bash scripts/deploy.sh）。"
         )
 
 

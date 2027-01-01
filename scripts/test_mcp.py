@@ -98,7 +98,7 @@ class McpClient:
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("-v", "--verbose", action="store_true")
-    args = ap.parse_args()
+    ap.parse_args()
 
     tmp = Path(tempfile.mkdtemp(prefix="sl_mcp_test_"))
     app = tmp / "app"

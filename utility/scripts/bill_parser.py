@@ -64,13 +64,6 @@ def _month_from_yyyymm(s):
     return f"{m.group(1)}-{m.group(2)}" if m else None
 
 
-def _first(*vals):
-    for v in vals:
-        if v is not None:
-            return v
-    return None
-
-
 # ---------------------------------------------------------------------------
 # 电费：国网上海（分时平/谷）
 # ---------------------------------------------------------------------------
@@ -311,13 +304,13 @@ def parse_bill_file(path, filename=""):
     # 按文本特征判别费种
     if ("电费账单" in text or "国" in text and "电力公司" in text
             or "正向有功" in text or "千瓦时" in text):
-        bill, parser = _parse_electric(text), _parse_electric
+        bill = _parse_electric(text)
         btype = "electric"
     elif ("天然气" in text or "燃气" in text or "立方米" in text):
-        bill, parser = _parse_gas(text), _parse_gas
+        bill = _parse_gas(text)
         btype = "gas"
     elif ("水费" in text or "污水费" in text or "吨" in text):
-        bill, parser = _parse_water(text), _parse_water
+        bill = _parse_water(text)
         btype = "water"
     else:
         draft["message"] = "未能识别账单类型（需要水/电/气账单）"

@@ -3,9 +3,9 @@
     "engine": "sqlite",
     "host": "127.0.0.1",
     "port": 3306,
-    "user": "shopping",
+    "user": "dailylog_shop",
     "password": "CHANGE-ME",
-    "database": "shoppinglog",
+    "database": "dailylog",
     "charset": "utf8mb4"
   }
 }

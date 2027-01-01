@@ -41,7 +41,7 @@ HTTP 远程配置（同一份工具，单入口 nginx 8088 → dailylog-util 809
 
 环境变量（本文件沿用 UL_* 兼容名；服务由 supervisor 注入 DAILYLOG_UTIL_*，
 auth_server 会映射到 APP_DIR，stdio 直连时请直接给下面前三项）：
-  UL_APP_DIR      运行目录（数据库所在），生产为 /Users/meria/myapp/dailylog/util，同 CLI
+  UL_APP_DIR      运行目录（数据库所在），生产为 ~/myapp/dailylog/util，同 CLI
   UL_BACKEND      sqlite | mysql，同 CLI（生产 mysql）
   UL_USER         默认操作用户（工具参数 user 可覆盖；HTTP 通道下被
                   已认证用户强制覆盖，防止越权指定他人）

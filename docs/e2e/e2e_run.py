@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """0.7.0 monorepo 单入口端到端验证（真实执行，非模拟）
 
-拓扑（全部本机临时端口，不碰线上 8787/8099/8088/8089）：
+拓扑（全部本机临时端口，不碰线上 8787/8099/8088）：
     18088  单入口反代（模拟 docs/nginx.single-entry.conf.example 路由）
       ├─ /utility/... → 127.0.0.1:18099  (utility/auth_server.py，剥前缀)
       └─ 其余          → 127.0.0.1:18787  (scripts/server.py，主站 API)
@@ -16,7 +16,6 @@ import http.client
 import json
 import os
 import secrets
-import shutil
 import sqlite3
 import subprocess
 import sys
