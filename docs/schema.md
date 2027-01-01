@@ -1,4 +1,4 @@
-# ShoppingLog 表结构设计（v0.2）
+# DailyLog 表结构设计
 
 ## 1. 设计原则
 

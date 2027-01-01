@@ -1,4 +1,4 @@
-# ShoppingLog 健康打分体系（v2）
+# DailyLog 健康打分体系（v2）
 
 > 实现：`scripts/health_score.py`（唯一权威实现，服务端与离线重算共用）
 > 版本：0.6.35 起生效

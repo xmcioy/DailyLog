@@ -36,7 +36,7 @@
 用法
 ----
     python3 db/migrations/migrate_bill_tiers.py                 # SQLite
-    UL_BACKEND=mysql UL_APP_DIR=~/myapp/utilitylog python3 db/migrations/migrate_bill_tiers.py
+    UL_BACKEND=mysql UL_APP_DIR=~/myapp/dailylog/util python3 db/migrations/migrate_bill_tiers.py
 
 安全性
 ------

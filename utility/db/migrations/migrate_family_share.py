@@ -25,7 +25,7 @@
   python3 db/migrations/migrate_family_share.py
 
   # MySQL（表由 schema.mysql.sql 建好后运行，或脚本内部幂等建表）
-  UL_BACKEND=mysql UL_APP_DIR=~/myapp/utilitylog python3 db/migrations/migrate_family_share.py
+  UL_BACKEND=mysql UL_APP_DIR=~/myapp/dailylog/util python3 db/migrations/migrate_family_share.py
 
 安全性
 ------

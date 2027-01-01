@@ -5,6 +5,39 @@
 
 ---
 
+## 0.8.33（2027-01-01）
+
+**第二轮审查：修 e2e 旧运行目录默认值、文档与代码口径三方对齐、补依赖声明**
+
+### 修复（真实缺陷）
+
+- **`utility/scripts/e2e_verify.py` 的 `UL_APP_DIR` 默认值仍是 `~/myapp/utilitylog`**（改名前的运行目录，已不存在）。不注入环境变量直接跑 e2e 时，MCP 子进程读不到 `db_config.json`，家庭共享与账单读写一批断言全挂（`MySQL backend requires config file: ~/myapp/utilitylog/db_config.json`）。默认改为 `~/myapp/dailylog/util`，独立执行恢复 58/58；此前只有部署脚本注入了该变量才通过，掩盖了这个问题。
+- **`shared/auth.py` 的 docstring 与实际常量矛盾**：顶部写「会话 Cookie 名 ``shopping_token``」，而第 39 行是 `COOKIE_NAME = "dailylog_token"`。订正注释。
+- **Cookie 名三方不一致**：`docs/ARCHITECTURE.md` 记作 `COOKIE_NAME="shopping_token"`、`README.en.md` 说 "The cookie is `shopping_token`"，与代码和中文 README 冲突，统一为 `dailylog_token`（历史名作为 `LEGACY_COOKIE_NAMES` 仅在登出时清理）。
+
+### 修复（文档时效性）
+
+- **README 版本号写死且严重滞后**：中文 `v0.8.14`（实际 0.8.32，落后 18 个 patch）、英文 `v0.7.2`。改为「见仓库根 `VERSION`」，杜绝再次漂移。
+- **英文 README 的 Install 章节整体停留 0.7.2**：还在教 `scripts/migrate.py` + `nohup scripts/server.py` + 双入口 nginx。重写为当前形态：三 supervisord program、单入口 8088、`deploy_all.sh` 统一升级、数据库授权自检。
+- **死链**：`README.en.md`、`docs/api.md` 指向已改名的 `docs/nginx.shopping.conf.example`，改为 `docs/nginx.single-entry.conf.example`；`README.en.md` 文档索引里该废弃模板的条目一并删除（文件已不存在，留着是无效索引）。
+- **`utility/docs/API.md` 引用已删除的 `utility/scripts/deploy.py`**：改为中心化 supervisord 的 `dailylog-util` program，并注明独立进程模式已于 0.8.31 删除。
+- **旧品牌标题 9 处**：`README.en.md`、`docs/DESIGN.md`、`docs/HEALTH-SCORE.md`、`docs/KNOWLEDGE-ARCHITECTURE.md`、`docs/api.md`、`docs/schema.md`、`utility/docs/{API,CODE_WALKTHROUGH,DESIGN}.md` 统一为 DailyLog；`docs/DESIGN.md` 的 `MySQL shoppinglog 库` 改 `dailylog 库`、克隆目录 `cd ShoppingLog` 改 `cd DailyLog`，项目叙述补「原名 ShoppingLog，0.8 起与 UtilityLog 合并」。
+- **两个迁移脚本 docstring 的示例命令**用的也是旧运行目录，一并订正。
+
+### 新增
+
+- **`requirements.txt`**：仓库此前没有任何依赖声明，唯一必需第三方包 `PyMySQL` 与可选的 `pypdf`（PDF 账单解析）只存在于零散文档。中文/英文 README 安装步骤补 `pip install -r requirements.txt`，并说明纯 SQLite 后端零第三方依赖。
+
+### 验证
+
+- `run_tests.py`：main 80 / utility 123 / mcp 43，**246 通过 / 0 失败**
+- `utility/scripts/e2e_verify.py`：**58 / 58 全通过**（修复默认路径后独立执行）
+- `deploy_all.sh --check-only`：`DEPLOY_ALL_OK 0.8.32`，三服务 RUNNING，授权自检通过
+- 三份 `supervisor.dailylog-*.ini.example` 与实际 `conf.d/dailylog-*.ini` 的 `environment` 变量名逐项一致；`docs/nginx.single-entry.conf.example` 与实际 nginx conf 的 21 个 location 结构一致
+- Markdown 死链 0；`pyflakes` 仍只剩 2 处刻意保留（`scripts/db.py` 转发导出、`bill_parser` 的 pypdf 探测）
+
+---
+
 ## 0.8.32（2027-01-01）
 
 **统一 shell 脚本可执行位**

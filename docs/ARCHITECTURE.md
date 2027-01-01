@@ -64,7 +64,7 @@
 
 | 模块 | 内容 | 收敛了哪些重复 |
 |---|---|---|
-| `shared/auth.py` | 密码哈希/校验（生成 3 段 `pbkdf2_sha256$salt$hash`，120000 次；校验兼容 3 段与 4 段 `iters` 格式，iters 上限 200 万）、会话 token、`COOKIE_NAME="shopping_token"`、Cookie 头（`Path=/; HttpOnly; SameSite=Lax`）、旧 `ul_token` 兼容常量、UUID4 apikey、`internal_guard`（回环 + `X-Internal-Token` 常量时间比较） | `scripts/server.py` 的 `hash_password` / `verify_password` / `_internal_guard` / Cookie 常量；`utility/scripts/utility.py` 的 `hash_password`；`utility/auth_server.py` 的 Cookie 常量 |
+| `shared/auth.py` | 密码哈希/校验（生成 3 段 `pbkdf2_sha256$salt$hash`，120000 次；校验兼容 3 段与 4 段 `iters` 格式，iters 上限 200 万）、会话 token、`COOKIE_NAME="dailylog_token"`、Cookie 头（`Path=/; HttpOnly; SameSite=Lax`）、旧 `ul_token` 兼容常量、UUID4 apikey、`internal_guard`（回环 + `X-Internal-Token` 常量时间比较） | `scripts/server.py` 的 `hash_password` / `verify_password` / `_internal_guard` / Cookie 常量；`utility/scripts/utility.py` 的 `hash_password`；`utility/auth_server.py` 的 Cookie 常量 |
 | `shared/http.py` | JSON/错误响应、路由分发表、静态文件服务（含 HEAD 与 `Content-Length`）、缓存头、302（显式 `Content-Length: 0`） | 两站各自的 `_json` / `_json_err` / `serve_static` / `_redirect` |
 | `shared/db.py` | mysql / sqlite 双后端连接工厂、`?`→`%s` 占位符适配、行转字典、事务上下文、schema 补列 | 以 `utility/scripts/db_backend.py` 的成熟实现为基础，`scripts/db.py` 方言能力并入 |
 | `shared/config.py` | 统一读取三份配置 + 环境变量覆盖，对外只暴露 `Settings` | 原先三处各自 `json.load(open(...))` |

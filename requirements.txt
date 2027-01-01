@@ -1,0 +1,8 @@
+# DailyLog 依赖清单
+# 纯 SQLite 后端零第三方依赖；以下仅在 MySQL 后端 / PDF 账单解析时需要。
+
+# MySQL 后端驱动（生产用 MySQL 时必需）
+PyMySQL>=1.0
+
+# 水电费 PDF 账单解析（可选；未安装时 bill_parser 会跳过 PDF 输入，而不是报错）
+# pypdf>=3.0

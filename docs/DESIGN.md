@@ -1,4 +1,4 @@
-# ShoppingLog 设计文档
+# DailyLog 设计文档
 
 > 版本: 0.4.0
 > 日期: 2026-10-24
@@ -8,7 +8,8 @@
 
 ## 1. 目标与范围
 
-ShoppingLog 从「本地个人购物记录库」升级为「可部署的多用户购物记录服务」：
+DailyLog（原名 ShoppingLog，0.8 起与 UtilityLog 合并）从「本地个人购物记录库」升级为
+「可部署的多用户购物记录服务」：
 
 1. **多用户**：注册、登录、每用户独立的数据隔离。
 2. **用户 Token**：每个用户拥有独立 Token，供 skill / CLI / API 客户端使用，替代旧的单令牌 Cookie。
@@ -39,7 +40,7 @@ server.py  (HTTP API 服务, 127.0.0.1:8787)
       ▼
 db.py  (统一数据库层：SQLite / MySQL 方言适配与转译)
       ├── SQLite   data/shopping.db（默认）
-      └── MySQL    shoppinglog 库（config.local.json 配置，可选）
+      └── MySQL    dailylog 库（config.local.json 配置，可选）
       ├── users       用户表（密码哈希、Token、模型 Token）
       ├── settings    系统级设置（通用模型 API）
       └── items       记录主表（+user_id 隔离）
@@ -370,7 +371,7 @@ API 语义：
 
 ```bash
 # 1. 克隆
-git clone <gitea-or-github-url> ShoppingLog && cd ShoppingLog
+git clone <gitea-or-github-url> DailyLog && cd DailyLog
 # 2. 建库（默认 SQLite；如需 MySQL 先建专属库与受限用户并写 config.local.json，见 docs/MYSQL.md）
 python3 -m venv .venv && source .venv/bin/activate
 python3 scripts/migrate.py          # 建表 + 补列 + 首次创建默认管理员
@@ -409,7 +410,7 @@ bash scripts/status.sh                     # 版本 / supervisord / 端口 / 两
 > 将以下段落粘贴给 AI 客户端，即可完成项目认知与配置：
 
 ```
-项目: ShoppingLog —— 多用户购物记录服务。
+项目: DailyLog —— 多用户购物与水电费记录服务。
 目录: <项目绝对路径>
 技术栈: Python3 + SQLite/MySQL + 原生 HTML/JS + nginx。
 启动: python3 scripts/server.py --port 8787（API），nginx 监听 8088 反代。

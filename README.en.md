@@ -1,6 +1,7 @@
-# ShoppingLog
+# DailyLog
 
-**Current version: v0.7.2**
+**Current version: see `VERSION` at the repo root — it is the single source of truth and is not
+repeated in docs.**
 
 One site, two tabs: **shopping log** (`/`) and **utilities** (`/utility/`). Two backends, two databases,
 one **shared user base and a single login session** — log in once with the same username and password,
@@ -44,18 +45,18 @@ See [docs/nginx.single-entry.conf.example](docs/nginx.single-entry.conf.example)
 - **`dailylog.user_users` is the only user source.** The utilities backend does not join across prefixes
   (its MySQL account `dailylog_util` only holds `util_*` grants); it calls the main site over loopback
   (`/api/me`, `/api/auth/verify-password`) with a shared `X-Internal-Token`.
-- **The cookie is `shopping_token`** (`Path=/`) and both tabs accept it. The legacy `ul_token` is only
-  cleared on logout and is no longer accepted.
+- **The cookie is `dailylog_token`** (`Path=/`) and both tabs accept it. The legacy `shopping_token`
+  and `ul_token` are only cleared on logout and are no longer accepted.
 - The utilities database keeps a `unified_users` mirror table (`id` / `username` / `display_name` /
   `is_active` / `synced_at`), upserted by main-site id on every successful login. Existing business rows
   are realigned by the migration script below.
 - Both password formats verify: main-site 3-part `pbkdf2_sha256$salt$hash` and legacy UtilityLog 4-part
   `pbkdf2_sha256$iters$salt$hash`.
 - **Long-lived credentials (MCP / CLI API keys) are also single-source**: since 0.7.1
-  `dailylog.user_mcp_apikeys` is the only truth. The UtilityLog backend sends every `Bearer` token to
+  `dailylog.user_mcp_apikeys` is the only truth. The utilities backend sends every `Bearer` token to
   `/api/auth/verify-apikey` on the main site; its local `mcp_apikeys` / `api_tokens` are kept for the
   record only and no longer authenticate anything. Both `/api/apikeys*` endpoints are the same API
-  (UtilityLog proxies to the main site), so creating or revoking a key in either tab takes effect on
+  (the utilities backend proxies to the main site), so creating or revoking a key in either tab takes effect on
   both immediately.
 
 ## Migrating existing data (old UtilityLog ids → unified ids)
@@ -114,41 +115,57 @@ Deployment and verification details: see the 0.7.0 entry in [docs/CHANGELOG.md](
 
 ## Install
 
+Requires Python 3.11+; the MySQL backend additionally needs the `PyMySQL` driver
+(the SQLite backend has zero third-party dependencies).
+
 ```bash
 # 1. clone
-git clone <repo-url> ShoppingLog && cd ShoppingLog
+git clone <repo-url> DailyLog && cd DailyLog
 
-# 2. create the database (SQLite by default; users/settings/items/purchases/category tables + admin)
-python3 -m venv .venv && source .venv/bin/activate
-python3 scripts/migrate.py
+# 2. python deps (PyMySQL is the only required third-party package)
+python3 -m pip install -r requirements.txt
+#    optional: pypdf>=3.0 for PDF utility-bill parsing
 
-# 3. start the API service (127.0.0.1:8787 only)
-mkdir -p logs
-nohup python3 scripts/server.py --port 8787 >> logs/server.log 2>&1 &
+# 3. runtime directory (config / logs / images, kept out of the source tree)
+mkdir -p ~/myapp/dailylog/{auth,shop,util}
 
-# 4. expose it with nginx (see docs/nginx.shopping.conf.example)
-#    listening on 8088: static pages + /api/* proxy; /api/mcp passes Authorization through
+# 4. schema (admin credentials; the three business accounts have no DDL rights)
+python3 scripts/dailylog_migrate.py --database dailylog
 
-# 5. keep it running (recommended: supervisord - autostart + crash recovery)
-cp docs/supervisor.dailylog-shop.ini.example ~/myapp/supervisor/conf.d/dailylog-shop.ini  # adjust paths
+# 5. per-prefix grants for the three accounts (run once as root, idempotent)
+mysql -h 127.0.0.1 -P 9306 -u root -p dailylog < scripts/dailylog_p2_util_scope.sql
+
+# 6. supervision (three supervisord programs)
+cp docs/supervisor.dailylog-auth.ini.example ~/myapp/supervisor/conf.d/dailylog-auth.ini
+cp docs/supervisor.dailylog-shop.ini.example ~/myapp/supervisor/conf.d/dailylog-shop.ini
+cp docs/supervisor.dailylog-util.ini.example ~/myapp/supervisor/conf.d/dailylog-util.ini
 supervisorctl -c ~/myapp/supervisor/supervisord.conf reread && update
-supervisorctl -c ~/myapp/supervisor/supervisord.conf status dailylog-shop  # should be RUNNING
 
-# 5b. health check / status / restart (all three programs)
-bash scripts/status.sh                      # version, supervisord, ports, both tabs, MCP smoke
-bash scripts/restart.sh                     # restart dailylog-auth -> dailylog-shop -> dailylog-util in order
+# 7. nginx single entry point (8088)
+cp docs/nginx.single-entry.conf.example /opt/homebrew/etc/nginx/servers/dailylog.conf
+nginx -t && nginx -s reload
 ```
 
-Once supervised it restarts after crashes and comes back after login/reboot.
-Upgrades are just `bash scripts/deploy_all.sh` (both subsystems) or `bash scripts/deploy.sh` (main site
-only) - both are thin wrappers over `shared/deploy_common.sh` and restart through supervisord instead of
-leaving an unmanaged process behind.
+Day-to-day upgrades go through one entry point:
 
-Open `http://localhost:8088`. On first deploy an admin account is created and written to
-`data/INITIAL_ADMIN.txt` — change the password and delete that file right after login.
-The public feed needs no login: `http://localhost:8088/public.html`.
+```bash
+bash scripts/deploy_all.sh                # deploy three services + joint health check + grant self-check
+bash scripts/deploy_all.sh --check-only   # verify only, no service restart
+bash scripts/status.sh                    # process / port / both tabs / MCP smoke test
+bash scripts/restart.sh [dailylog-auth|dailylog-shop|dailylog-util]
+```
 
-For MySQL set `db.engine = "mysql"` in `config.local.json`; see [docs/MYSQL.md](docs/MYSQL.md).
+The self-check covers **database grants** (`scripts/check_db_grants.py`): each account must be able to
+write every existing table under its own prefix and only read other prefixes. A missing grant fails here
+instead of surfacing as error 1142 when a user clicks.
+
+Open `http://localhost:8088`. The first deployment creates an admin whose credentials are written to
+`data/INITIAL_ADMIN.txt` in the runtime directory — change the password and delete that file right away.
+The public gallery needs no login: `http://localhost:8088/public.html`.
+
+Switch to MySQL: set `db.engine = "mysql"` in `config.local.json`, see [docs/MYSQL.md](docs/MYSQL.md).
+
+
 
 ## Photo entry flow
 
@@ -169,5 +186,4 @@ For MySQL set `db.engine = "mysql"` in `config.local.json`; see [docs/MYSQL.md](
 | [docs/schema.md](docs/schema.md) · [docs/schema.sql](docs/schema.sql) | Schema design & DDL |
 | [docs/MYSQL.md](docs/MYSQL.md) | MySQL deployment & migration |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | What's next |
-| [docs/nginx.shopping.conf.example](docs/nginx.shopping.conf.example) | nginx example config (per-domain two-entry, up to 0.6.x) |
-| [docs/nginx.single-entry.conf.example](docs/nginx.single-entry.conf.example) | nginx example config (0.7.0 single-domain entry) |
+| [docs/nginx.single-entry.conf.example](docs/nginx.single-entry.conf.example) | nginx example config (single-domain entry since 0.7.0) |

@@ -9,7 +9,7 @@ AIGC:
     ReservedCode2: TSARLnT1WnB5R9vWTXA3d453By9vg/nL2eR4Up82DOG/8jJX/nJ79kRygk6fVeNXU+Rp64HE8wZRwCx674pZEtskHTABJtN745D/CBr3fewIYdcq8SRzgLzS8OTc7o/6l3gT5lYyMxKFB/jpuuypXvfxU5SdeWdI9AYdDSGLGulLMnaSA9GVNpsY4ZY=
 ---
 
-# UtilityLog 设计文档（DESIGN.md）
+# DailyLog 水电费子系统 设计文档（DESIGN.md）
 
 > 版本：0.5.5（2026-10-31）
 > 目标读者：开发者 / AI 客户端（Codex、WorkBuddy 等）——任何需要理解本项目结构、意图或做后续修复改造的角色。

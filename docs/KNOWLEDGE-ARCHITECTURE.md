@@ -1,4 +1,4 @@
-# ShoppingLog 知识架构
+# DailyLog 知识架构
 
 > 生成日期：2026-10-24
 > 代码基线：`aa2f787` + 工作区未提交改动（含 `local_ocr.py` / `health_score.py` / `ocr_vision.swift` 三个未跟踪新文件）

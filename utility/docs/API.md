@@ -1,4 +1,4 @@
-# UtilityLog API 文档（API.md）
+# DailyLog 水电费 API 文档（API.md）
 
 > 版本：0.5.5（2026-10-31）
 > 基准实现：`auth_server.py`（认证网关，`ThreadingHTTPServer`，默认监听 `127.0.0.1:8099`）。
@@ -354,8 +354,9 @@ curl -b cookies.txt -X POST http://127.0.0.1:8089/api/families \
 - 路径：静态模板取源码 `site/`；运行数据（`data/`、`db_config.json`、日志）取运行目录（`UL_APP_DIR` > `UL_ROOT` > 仓库根）
 - 部署 / 升级：`bash scripts/deploy.sh install | upgrade`（0.4.1 起升级末尾自动跑 `scripts/e2e_verify.py`
   端到端回归，未通过即判定该版本不可发布）
-- 部署见 README「一键部署 / nginx 反代」；服务托管见 `scripts/deploy.sh` / `deploy.py`
-  （无 GUI 会话上下文时自动回退独立进程）
+- 部署见根仓库 README「一键部署 / nginx 反代」；服务托管已统一到中心化 supervisord 的
+  `dailylog-util` program（模板 `docs/supervisor.dailylog-util.ini.example`）。原 `deploy.py`
+  独立进程模式已于 0.8.31 删除。
 
 ## 6. MCP API Key 管理（`/api/apikeys`，一用户多把）
 

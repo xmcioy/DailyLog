@@ -1,6 +1,6 @@
 # DailyLog（日常记录）
 
-**当前版本：v0.8.14**
+**当前版本：见仓库根 `VERSION` 文件（唯一版本来源，不在文档里重复写死）**
 
 一个站点、多个大 Tab：**购物记录**（`/`）与**水电费**（`/utility/`），后续接入旅游记录。
 三个后端进程、**一个数据库**，共用**同一套用户体系与同一个登录态** —— 同一个用户名密码登录一次，所有 Tab 都通。
@@ -69,22 +69,27 @@ English: [README.en.md](README.en.md)
 # 1. 克隆
 git clone <repo-url> DailyLog && cd DailyLog
 
-# 2. 准备运行目录（配置 / 日志 / 图片，与源码分离）
+# 2. Python 依赖（唯一必需第三方包是 PyMySQL；纯 SQLite 后端零第三方依赖）
+python3 -m pip install -r requirements.txt
+#    可选：PDF 账单解析 pypdf，未安装时 PDF 输入会被跳过而不是报错
+#    python3 -m pip install "pypdf>=3.0"
+
+# 3. 准备运行目录（配置 / 日志 / 图片，与源码分离）
 mkdir -p ~/myapp/dailylog/{auth,shop,util}
 
-# 3. 建库建表（管理凭据，业务账号没有 DDL 权限）
+# 4. 建库建表（管理凭据，业务账号没有 DDL 权限）
 python3 scripts/dailylog_migrate.py --database dailylog
 
-# 4. 三个账号按表前缀逐表授权（root 执行一次，幂等）
+# 5. 三个账号按表前缀逐表授权（root 执行一次，幂等）
 mysql -h 127.0.0.1 -P 9306 -u root -p dailylog < scripts/dailylog_p2_util_scope.sql
 
-# 5. 托管（supervisord 三个 program）
+# 6. 托管（supervisord 三个 program）
 cp docs/supervisor.dailylog-auth.ini.example ~/myapp/supervisor/conf.d/dailylog-auth.ini
 cp docs/supervisor.dailylog-shop.ini.example ~/myapp/supervisor/conf.d/dailylog-shop.ini
 cp docs/supervisor.dailylog-util.ini.example ~/myapp/supervisor/conf.d/dailylog-util.ini
 supervisorctl -c ~/myapp/supervisor/supervisord.conf reread && update
 
-# 6. nginx 单入口（8088）
+# 7. nginx 单入口（8088）
 cp docs/nginx.single-entry.conf.example /opt/homebrew/etc/nginx/servers/dailylog.conf
 nginx -t && nginx -s reload
 ```

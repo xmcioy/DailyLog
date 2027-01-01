@@ -19,7 +19,7 @@ Cookie  COOKIE_NAME / Set-Cookie 拼接       COOKIE_NAME / set_session_cookie
 * 密码哈希产物 3 段 ``pbkdf2_sha256$salt$hash``（120000 次迭代）
 * 校验兼容 4 段 ``pbkdf2_sha256$iters$salt$hash``（UtilityLog 老账号），
   iters 上限 200 万，防止畸形哈希把 CPU 打满
-* 会话 Cookie 名 ``shopping_token``、``Path=/``（两个 Tab 共用一份登录态）
+* 会话 Cookie 名 ``dailylog_token``、``Path=/``（两个 Tab 共用一份登录态）
 * 旧 ``ul_token`` 只作为「需要清理的历史 Cookie」保留，不再参与鉴权
 """
 

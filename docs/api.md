@@ -1,4 +1,4 @@
-# ShoppingLog HTTP API 设计（v0.2）
+# DailyLog HTTP API 设计
 
 ## 1. 基础约定
 
@@ -217,7 +217,7 @@ POST /api/mcp
 - 通知类消息（无 `id`）返回 **202**，无响应体
 - 支持批量（请求体为数组），逐条返回
 - 未带有效 Token → 401（**必须是 401 JSON，不能被登录页 302 吞掉**）
-- nginx 侧要点（见 `docs/nginx.shopping.conf.example`）：`/api/*` 由 `location /api/` 原样转发给后端，
+- nginx 侧要点（见 `docs/nginx.single-entry.conf.example`）：`/api/*` 由 `location /api/` 原样转发给后端，
   nginx **不参与鉴权**（0.6.40 / D-11 起无 `auth_request`），因此必须显式
   `proxy_set_header Authorization $http_authorization`，否则 Bearer 到不了后端，MCP 客户端只会拿到 401 JSON。
 - 工具清单：`whoami` `list_items` `get_item` `add_item` `update_item` `delete_item` `upload_images` `public_feed` `sync_site` `stats`
