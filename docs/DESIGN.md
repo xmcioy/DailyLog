@@ -474,6 +474,8 @@ CLI: scripts/shop.py add/list/update/delete ... 必须带 --token <用户Token> 
   - **修复线上功能全部 404**：代码写完但服务未重启，`/api/token`、`/api/password`、`/api/users` 全返回 not found。已迁移生产库（MySQL 补 4 列）并重启至 0.4.0。
   - **退出登录**：新增 `POST /api/logout`。原实现用 JS 删 HttpOnly Cookie，实际无效 → 页面跳走但一刷新又登录回来。
   - **Token 明文**：设置面板显示完整 Token（原来只有脱敏值，复制出来是星号），复制改为读内存变量而非 DOM。
+    > 0.8.26 起已收敛：`/api/settings` 只回 `token_masked` / `apikey_masked`，明文仅出现在签发通道
+    > （会话 token → `/api/login`；长期 Key → `/api/apikeys`、`/api/token`）。此处记录的是 0.4.1 当时的行为。
   - **公开广场独立成页**：新增 `public.html`，免登录、新标签页打开；nginx 精确 location 放行 `/public.html` 与 `/api/public`。
   - **公开字段白名单**：`/api/public` 不再返回价格/购买日期/渠道/地点/数量/图片等购买记录。
   - **升级顺序修复**：`ensure_schema()` 先补列再执行 `schema.sql`，否则旧库会在建索引处中断（`Key column doesn't exist`）。

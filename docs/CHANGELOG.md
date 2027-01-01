@@ -5,6 +5,16 @@
 
 ---
 
+## 0.8.28（2027-01-01）
+
+**文档补注：DESIGN 里 0.4.1 的「Token 明文」条目加收敛说明**
+
+`docs/DESIGN.md` 的版本演进列表记录的是当时行为，容易被误读为现状。给 0.4.1 那条补一句
+限定：0.8.26 起 `/api/settings` 只回 `token_masked` / `apikey_masked`，明文仅出现在签发
+通道（会话 token → `/api/login`；长期 Key → `/api/apikeys`、`/api/token`）。纯文档，无代码变更。
+
+---
+
 ## 0.8.27（2026-12-31）
 
 **设置入口收敛到顶栏真链接：页内 `#settingsBtn` 删除，e2e 断言同步到新行为**
