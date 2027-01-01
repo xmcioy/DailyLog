@@ -5,6 +5,61 @@
 
 ---
 
+## 0.8.30（2027-01-01）
+
+**修复水电费侧长连接污染导致的偶发 405；订正 MCP 端点与旧运行目录口径**
+
+### 修复：4xx 响应污染 HTTP/1.1 长连接 → 偶发 `405 Method Not Allowed`
+
+- **现象**：`deploy_all.sh --check-only` 间歇报 `单入口 /utility/ 返回 405`，而手工 `curl` 连测 30 次全是 302；nginx access.log 有真实 `GET /utility/ 405` 记录，同秒的 `/api/version`、`/login.html` 都是 200。
+- **根因**：`utility/auth_server.py` 声明 `protocol_version = "HTTP/1.1"` 启用长连接，而鉴权失败分支（如 `POST /api/bills/upload`、`POST /api/mcp`）在读取请求体之前就返回 401，`Content-Length` 声明的字节留在 socket 缓冲区。同一条连接上的下一个请求解析 requestline 时读到这段残留，method 被解析成未知值，命中 `__getattr__` 的 `do_` 兜底逻辑返回 405。nginx 的 `upstream dailylog_util { keepalive 8; }` 会复用连接，脏连接回到池里后持续污染后续请求。
+- **复现**：同一条 TCP 连接上 `POST /api/mcp`（body=`{}`）→ 401，紧接 `GET /` → 405（`Allow: GET, HEAD, POST, OPTIONS`）；对照组用不带 body 的 POST，下一请求正常 302。100% 稳定复现。
+- **修复**：`shared/http.py` 的 `send_bytes` 对 `status >= 400` 显式发送 `Connection: close` 并置 `close_connection = True`，错误响应一律掐断连接，脏连接不可能回到复用池。`send_json` / `send_empty` / `send_error_json` 都经由它，覆盖全部错误响应。
+- **影响面**：购物侧 `scripts/server.py` 响应 `HTTP/1.0`、每个请求都关连接，本来就免疫；本次改动对它是空操作。
+- **回归**：`utility/scripts/test_http_methods.py` 新增 `probe_keepalive_poison`，断言 401 必须带 `Connection: close`，且同连接后续请求不得出现 405。
+
+### 订正
+
+- `~/.workbuddy/mcp.json` 的 `dailylog-util` 端点由 `/utility/mcp` 改为 `/utility/api/mcp`，与 `docs/MCP.md` 口径一致（仍保持 `disabled: true`，Bearer 凭据未改动）。
+- `docs/e2e/seed_test_db.py` 默认生产配置路径由已删除的 `~/myapp/shoppinglog`、`~/myapp/utilitylog` 改为 `~/myapp/dailylog/shop`、`~/myapp/dailylog/util`。
+- `docs/KNOWLEDGE-ARCHITECTURE.md`、`skill/shopping-log/SKILL.md` 的运行目录口径同步到 `~/myapp/dailylog/{shop,util}`。
+
+### 修复：部署链路（`deploy_all.sh` 全链路走通）
+
+按审查结论重跑部署时逐层暴露的阻断项，逐条修掉：
+
+| 位置 | 问题 | 修复 |
+|---|---|---|
+| `scripts/deploy_all.sh`、`scripts/restart.sh`、`utility/scripts/deploy.sh` | shell 变量名紧跟中文全角标点（如 `$cfg（`）被解析为未定义变量 → `unbound variable` | 7 处改为 `${var}` |
+| `utility/db/schema.mysql.sql` | 文件里仍保留跨前缀的 `user_users`、`api_tokens`、`user_settings` 建表段，业务账号对 `user_` 前缀无 DDL 权限 → `ERROR 1142` | 删掉三段，只留 7 张 `util_` 表；结构变更统一走 `scripts/dailylog_migrate.py` |
+| `utility/scripts/deploy.sh` `apply_schema()` | MySQL 对 `CREATE TABLE IF NOT EXISTS` 的**已存在**表仍校验 CREATE / REFERENCES 权限，整份 schema 喂给业务账号必失败 | 先查 `information_schema.tables`，只执行缺失表；全部存在则跳过 |
+| 同上 `run_migration()` | 迁移脚本在运行目录执行 → `ModuleNotFoundError: No module named 'shared'`（`shared/` 在仓库根，运行目录是平铺副本） | 迁到源码仓 `REPO_DIR` 执行，`UL_APP_DIR` 仍指运行目录，数据位置不变 |
+| `utility/db/migrations/migrate_family_share.py` | 无条件执行含 `REFERENCES util_families` 的 DDL，表已存在仍触发 1142 | 表存在则跳过 DDL，只做数据回填 |
+| `utility/db/migrations/migrate_bill_tiers.py` | `BILL_TABLES` 用旧裸名 `bills_water` 等，而脚本后半段已硬编码 `util_bills_electric` / `util_bill_tiers` → `Table 'dailylog.bills_water' doesn't exist` | 表名统一为 `util_` 前缀 |
+| 同上 `write_supervisor_program()` | 程序名仍是改名前的 `utilitylog`，与 `dailylog-util.ini` 同时被纳管，两个进程抢 8099，后起的必进 `BACKOFF` | 程序名改 `dailylog-util`；**已存在的 ini 不再覆盖**（内含本机维护的内部共享密钥与源码仓 cwd）；首次生成时 cwd 指向源码仓 |
+| 同上 `verify()` | 仍按旧架构探测已下线的 8089 独立站点（一排 `000000`）和裸表名（`users`/`api_tokens`/`families`… → 恒报「核心表缺失 8」） | 改为单入口 8088 + `/utility/` 前缀 + `/utility/api/mcp`，端口未监听则跳过；核心表清单改 `util_` 实际表名 |
+| 同上 `run_unit_tests()` / `run_e2e()` | 从运行目录执行，同样缺 `shared` | 改为从源码仓执行；单元测试另加干净环境（`env -u UL_BACKEND -u UL_APP_DIR ...`），否则「默认 sqlite」「环境变量优先」等用例必然误判 |
+| 同上 `NGINX_PORT` / `DB_NAME` | 默认值仍是 `8089` / `utilitylog` | 改为 `8088` / `dailylog` |
+
+### 修复：端到端验证与统一认证架构对齐
+
+`utility/scripts/e2e_verify.py` 停留在 0.7.0 之前的模型（本站自己注册用户、自己登录），改造后与「用户体系归 dailylog-auth」一致：
+
+- 临时用户准备改走主站 `POST /api/register`（8786）。util 账号对 `user_*` 只有 SELECT，本地 CLI `register` 会 `ERROR 1142` —— 这是权限隔离的设计结果，不是缺陷。
+- 登录改走主站 `POST /api/login`（只认 JSON 正文）。`dailylog_token` 作用域是主机级、不带端口，所以同一 CookieJar 对 8099 的请求会自动携带；直连 8099 的 `/login` 在 0.7.0 之后只会 302 到主站登录页。
+- 清理拆两段：业务表用 util 账号删；`user_users` 换 auth 的库账号删，否则清理静默失败、e2e 临时用户越积越多。
+- 删除 `newtok` 死代码：该变量从未定义（0.8.7 下线 `/api/tokens/reset` 后遗留），一旦执行就 `NameError` 中断整个 e2e。
+- 三处断言订正：`/api/bills` 只有 POST（GET 是 404，鉴权验证改用无 Cookie 客户端的 `/api/me`）；Key 脱敏前缀是「前 5 + `***` + 后 4」；设置页已收敛到主站，本站访问只 302。
+
+### 验证
+
+- `scripts/run_tests.py`：main 80 / utility 123 / mcp 43，**246 通过 / 0 失败**。
+- `utility/scripts/e2e_verify.py`：**58 / 58 全通过**（改造前 55/58，且中途被 `NameError` 直接打断）。
+- `bash scripts/deploy_all.sh`：`DEPLOY_ALL_OK 版本 0.8.30 · 主站 :8787 · 水电费 :8099 · 单入口 :8088`。
+- `bash scripts/deploy_all.sh --check-only` 连跑 3 轮无 405；nginx access.log 里 405 最后一条停在修复前，之后无新增。
+
+---
+
 ## 0.8.29（2027-01-01）
 
 **运行目录历史遗留文件清理；README / DESIGN 的运行目录口径同步到 DailyLog 单库现状**

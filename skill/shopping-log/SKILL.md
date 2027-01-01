@@ -19,7 +19,7 @@ description: 记录老板的购物信息到本地购物知识库。触发场景�
 - 知识库根目录：`/Users/meria/Documents/ShoppingLog`
 - 条目：`<根>/entries/YYYY-MM-DD-<编号>-<商品名>.md`，索引：`<根>/index.md`
 - 图片：由 MCP `upload_images` 归档到网站 `images/YYYY-MM/`，**本地不再另存一份**，Markdown 里直接引用返回的路径
-- 网站/服务：运行目录 `/Users/meria/myapp/shoppinglog`，源码 `/Users/meria/project/DailyLog`
+- 网站/服务：运行目录 `/Users/meria/myapp/dailylog/shop`，源码 `/Users/meria/project/DailyLog`
 - 腾讯文档：`我的购物记录`，file_id `OxaSMtqlHMaI`
 
 ## 2. 录入流程

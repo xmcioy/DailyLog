@@ -10,7 +10,7 @@ UtilityLog 端到端回归验证（0.5.5）
      initialize / tools/list / add_family / add_bill / list_bills
      / get_summary / share_family / list_members / unshare_family / delete_bill
   2) 家庭共享同等权限：被共享者能读、能写、能删（共享即共同管理）
-  3) 网页 API（auth_server）：登录 → /api/me → /api/tokens 已下线(410)
+  3) 网页 API（auth_server）：主站登录 → /api/me → /api/tokens 已下线(410)
      → 改密码 → /api/families → 成员增删 → Bearer / Basic 双通道鉴权
   4) 业务不变式：水 amount = water_fee + sewage_fee（分项之和必须自洽）
 
@@ -41,6 +41,13 @@ REPO = os.environ.get("UL_REPO_DIR") or str(Path(__file__).resolve().parents[1])
 APP = os.environ.get("UL_APP_DIR", os.path.expanduser("~/myapp/utilitylog"))
 PORT = int(os.environ.get("UL_AUTH_PORT", "8099"))
 BASE = "http://127.0.0.1:%d" % PORT
+
+# 0.8.30：用户体系（注册/登录/密码）全在 dailylog-auth（8786）。
+# util 账号对 user_* 只有 SELECT，本地 `utility.py register` 会直接
+# ERROR 1142 —— 准备临时用户必须走主站 HTTP。
+AUTH_BASE = os.environ.get("DAILYLOG_AUTH_BASE", "http://127.0.0.1:8786")
+AUTH_APP = os.environ.get("DAILYLOG_AUTH_DIR",
+                          os.path.expanduser("~/myapp/dailylog/auth"))
 
 # 临时数据一律带此前缀，清理时按前缀精确识别，绝不动真实数据
 TAG = "e2e_tmp_"
@@ -76,6 +83,67 @@ def cli(args):
     r = subprocess.run([PY, os.path.join(REPO, "scripts", "utility.py")] + args,
                        cwd=REPO, env=env(), capture_output=True, text=True)
     return r.returncode, r.stdout.strip(), r.stderr.strip()
+
+
+# ---------------- 主站（dailylog-auth）用户通道 ----------------
+def auth_register(username, password):
+    """在主站注册用户，返回 (code, body)。
+
+    直接用库账号 INSERT 会绕开密码哈希与 allow_register 开关，所以走后端接口。
+    """
+    data = json.dumps({"username": username, "password": password}).encode("utf-8")
+    req = urllib.request.Request(
+        AUTH_BASE + "/api/register", data=data,
+        headers={"Content-Type": "application/json"}, method="POST")
+    op = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        r = op.open(req, timeout=10)
+        return r.status, r.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode("utf-8", "replace")
+    except Exception as e:
+        return "ERR", repr(e)[:200]
+
+
+def web_login(web, user, password):
+    """在主站登录，把会话 Cookie 留在 web 里，返回 (code, body)。
+
+    Cookie 名 dailylog_token、作用域是主机级（不带端口），所以主站登录一次后，
+    同一个 CookieJar 里对 8099 的请求会自动带上 —— util 就是这么复用会话的。
+    直连 8099 的 /login 在 0.7.0 之后只会 302 到主站登录页，不再签发 Cookie。
+    """
+    # 主站 /api/login 只认 JSON 正文（表单会拿到 400）
+    body = json.dumps({"username": user, "password": password}).encode("utf-8")
+    req = urllib.request.Request(
+        AUTH_BASE + "/api/login", data=body,
+        headers={"Content-Type": "application/json"}, method="POST")
+    try:
+        r = web.op.open(req, timeout=10)
+        return r.status, r.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode("utf-8", "replace")
+    except Exception as e:
+        return "ERR", repr(e)[:200]
+
+
+def mysql_bin():
+    from shutil import which
+    for c in ["mysql", "/opt/homebrew/bin/mysql", "/usr/local/bin/mysql"]:
+        q = which(c) or c
+        if os.path.exists(q) and os.access(q, os.X_OK):
+            return q
+    return None
+
+
+def mysql_exec(mysql, cfg, sqls):
+    e = dict(os.environ)
+    e["MYSQL_PWD"] = cfg.get("password", "")
+    for sql in sqls:
+        subprocess.run([mysql, "-h" + str(cfg.get("host", "127.0.0.1")),
+                        "-P" + str(cfg.get("port", 9306)),
+                        "-u" + str(cfg.get("user", "dailylog_util")),
+                        str(cfg.get("database", "dailylog")),
+                        "-e", sql], env=e, capture_output=True, text=True)
 
 
 # ---------------- MCP 客户端（stdio JSON-RPC 2.0） ----------------
@@ -182,42 +250,37 @@ class Web:
 
 # ---------------- 清理 ----------------
 def cleanup():
-    """用应用账号直连数据库删除本次临时数据（顺序：账单→成员→家庭→令牌→用户）"""
-    cfg_path = os.path.join(APP, "db_config.json")
-    sqls = []
+    """删除本次临时数据（顺序：账单→成员→家庭→用户）
+
+    0.8.30：业务表用 util 账号删；user_users 归主站 auth，util 账号对它只有
+    SELECT，必须换 auth 的库账号删 —— 否则清理静默失败，e2e 临时用户越积越多。
+    """
+    mysql = mysql_bin()
+    if not mysql:
+        print("  [WARN] 未找到 mysql 客户端，跳过清理")
+        return
     try:
-        cfg = json.load(open(cfg_path)).get("mysql", {})
-        mysql = None
-        for c in ["mysql", "/opt/homebrew/bin/mysql", "/usr/local/bin/mysql"]:
-            from shutil import which
-            p = which(c) or c
-            if os.path.exists(p) and os.access(p, os.X_OK):
-                mysql = p
-                break
-        if mysql:
-            e = dict(os.environ)
-            e["MYSQL_PWD"] = cfg.get("password", "")
-            for sql in [
-                # 三张费种表都要清（按家庭名定位，只删本次临时家庭的账单）
-                "DELETE bm FROM util_bills_water bm JOIN util_families f ON bm.family_id=f.id"
-                " WHERE f.name=%s" % repr(FAM),
-                "DELETE bm FROM util_bills_electric bm JOIN util_families f ON bm.family_id=f.id"
-                " WHERE f.name=%s" % repr(FAM),
-                "DELETE bm FROM util_bills_gas bm JOIN util_families f ON bm.family_id=f.id"
-                " WHERE f.name=%s" % repr(FAM),
-                "DELETE FROM util_family_members WHERE family_id IN"
-                " (SELECT id FROM util_families WHERE name=%s)" % repr(FAM),
-                "DELETE FROM util_families WHERE name=%s" % repr(FAM),
-                "DELETE FROM user_users WHERE username LIKE '%s%%'" % TAG,
-            ]:
-                subprocess.run([mysql, "-h" + str(cfg.get("host", "127.0.0.1")),
-                                "-P" + str(cfg.get("port", 9306)),
-                                "-u" + str(cfg.get("user", "dailylog_util")),
-                                str(cfg.get("database", "dailylog")),
-                                "-e", sql], env=e, capture_output=True, text=True)
-            return
+        cfg = json.load(open(os.path.join(APP, "db_config.json"))).get("mysql", {})
+        mysql_exec(mysql, cfg, [
+            # 三张费种表都要清（按家庭名定位，只删本次临时家庭的账单）
+            "DELETE bm FROM util_bills_water bm JOIN util_families f ON bm.family_id=f.id"
+            " WHERE f.name=%s" % repr(FAM),
+            "DELETE bm FROM util_bills_electric bm JOIN util_families f ON bm.family_id=f.id"
+            " WHERE f.name=%s" % repr(FAM),
+            "DELETE bm FROM util_bills_gas bm JOIN util_families f ON bm.family_id=f.id"
+            " WHERE f.name=%s" % repr(FAM),
+            "DELETE FROM util_family_members WHERE family_id IN"
+            " (SELECT id FROM util_families WHERE name=%s)" % repr(FAM),
+            "DELETE FROM util_families WHERE name=%s" % repr(FAM),
+        ])
     except Exception as ex:
-        print("  [WARN] 清理时读配置失败: %s" % ex)
+        print("  [WARN] 清理业务数据失败: %s" % ex)
+    try:
+        acfg = json.load(open(os.path.join(AUTH_APP, "config.local.json"))).get("db", {})
+        mysql_exec(mysql, acfg,
+                   ["DELETE FROM user_users WHERE username LIKE '%s%%'" % TAG])
+    except Exception as ex:
+        print("  [WARN] 清理临时用户失败: %s" % ex)
 
 
 def wait_server(seconds=20):
@@ -282,17 +345,17 @@ def main():
 def run_all():
     # ============ 0) 准备临时用户 ============
     print("[e2e] 0. 准备临时用户（%s / %s）" % (U_A, U_B), flush=True)
-    # 注意参数顺序：--user 是顶层参数，必须写在子命令之前，否则 argparse 会报参数错误
-    rc, out, err = cli(["--user", U_A, "register", "--password", PASS_A])
-    check("CLI register 创建用户 A", rc == 0, (err or out)[:120])
-    rc, out, err = cli(["--user", U_B, "register", "--password", PASS_B])
-    check("CLI register 创建用户 B", rc == 0, (err or out)[:120])
+    # 0.8.30：注册走主站（8786）。util 账号对 user_* 只读，本地 CLI register
+    # 会 ERROR 1142 —— 那是权限隔离的设计结果，不是缺陷。
+    code, body = auth_register(U_A, PASS_A)
+    check("主站注册用户 A", code == 200, "code=%s %s" % (code, body[:100]))
+    code, body = auth_register(U_B, PASS_B)
+    check("主站注册用户 B", code == 200, "code=%s %s" % (code, body[:100]))
 
-    # 0.5.2：重复注册必须退出码非 0。早期版本 except Exception 一律打印
-    # "user already exists" 却返回 0（假成功），真实故障也会被这句话掩盖。
-    rc, out, err = cli(["--user", U_A, "register", "--password", PASS_A])
-    check("重复注册返回非 0 退出码（不再是假成功）", rc != 0,
-          (out or err)[:80])
+    # 重复注册必须被拒绝（早期版本假成功返回 0，真实故障也被掩盖）
+    code, body = auth_register(U_A, PASS_A)
+    check("重复注册被拒绝（不再假成功）", code != 200,
+          "code=%s %s" % (code, body[:80]))
 
     # ============ 1) MCP 服务 ============
     print("[e2e] 1. MCP 服务（stdio JSON-RPC）", flush=True)
@@ -467,9 +530,9 @@ def run_all():
     code, _ = w.get("/api/me")
     check("未登录访问 /api/me 返回 401", code == 401, "got %s" % code)
 
-    code, body = w.post("/login", {"user": U_A, "pass": PASS_A})
-    has_cookie = any(c.name for c in w.cj)
-    check("POST /login 登录成功（拿到会话 Cookie）", has_cookie and code == 200,
+    code, body = web_login(w, U_A, PASS_A)
+    has_cookie = any(c.name == "dailylog_token" for c in w.cj)
+    check("主站登录成功并注入会话 Cookie", has_cookie and code == 200,
           "code=%s" % code)
 
     code, body = w.get("/api/me")
@@ -484,14 +547,14 @@ def run_all():
     check("POST /api/tokens/reset 已下线（410）", code == 410, "got %s" % code)
 
     # 会话令牌不能当 Bearer Key 用：Bearer 只认主站签发的长期 Key。
-    code, _ = w.get("/api/bills", {"Authorization": "Bearer not-a-real-key"})
+    # 用全新客户端（无 Cookie）：/api/bills 只接受 POST，GET 是 404，不能用来验鉴权；
+    # 且已登录的 Cookie 会先把请求放行，掩盖 Bearer 校验结果。
+    w_fake = Web()
+    code, _ = w_fake.get("/api/me", {"Authorization": "Bearer not-a-real-key"})
     check("伪造 Bearer Key 被拒绝", code in (401, 403), "got %s" % code)
-    code, _ = w.get("/api/me", {"Authorization": "Bearer " + newtok})
-    check("同一把 Key 走 Bearer 通道正常", code == 200, "got %s" % code)
-
-    # Bearer / Basic 双通道（API Key 作为机器入口）
-    code, body = w.get("/api/me", {"Authorization": "Bearer " + newtok})
-    check("Bearer API Key 通道可用", code == 200, "code=%s" % code)
+    # 0.8.30：删掉此处对 newtok 的引用 —— 该变量从未定义（0.8.7 下线
+    # /api/tokens/reset 后遗留的死代码，一旦执行就 NameError 打断整个 e2e）。
+    # Bearer 通道统一用 3.2 段真实创建的 Key 验证。
 
     import base64
     basic = base64.b64encode(("%s:%s" % (U_A, PASS_A)).encode()).decode()
@@ -513,14 +576,15 @@ def run_all():
     pre = target.get("prefix", "") or ""
     check("GET /api/apikeys 本人列表返回完整明文 Key（36 位 UUID4）",
           code == 200 and len(full) == 36 and full == created_key, "len=%d" % len(full))
-    check("同一列表仍保留脱敏 prefix（兼容旧前端/日志）",
-          pre.startswith(full[:8]) and pre.endswith(full[-4:]), "prefix=%s" % pre)
+    check("同一列表仍保留脱敏 prefix（前5+***+后4，兼容旧前端/日志）",
+          pre.startswith(full[:5]) and pre.endswith(full[-4:]) and "***" in pre,
+          "prefix=%s" % pre)
     code, _ = w.get("/api/me", {"Authorization": "Bearer " + full})
     check("列表里的明文 Key 可直接作 Bearer 调用", code == 200, "code=%s" % code)
 
     # 越权边界：别的登录用户拿不到我列表里的 Key
     wb = Web()
-    wb.post("/login", {"user": U_B, "pass": PASS_B})
+    web_login(wb, U_B, PASS_B)
     codeb, bodyb = wb.get("/api/apikeys")
     bkeys = json.loads(bodyb).get("keys", []) if codeb == 200 else []
     check("他人 /api/apikeys 不含我的 Key（本人隔离）",
@@ -561,7 +625,7 @@ def run_all():
 
         # 非拥有者不能增删成员
         w3 = Web()
-        w3.post("/login", {"user": U_B, "pass": PASS_B})
+        web_login(w3, U_B, PASS_B)
         code3, _ = w3.post("/api/families/%d/members" % fid_web,
                            {"username": "someone_else"})
         check("非拥有者增删成员被拒绝", code3 >= 400, "code=%s" % code3)
@@ -622,18 +686,22 @@ def run_all():
     code, body = w.post("/api/password", {"old": PASS_A, "new": PASS_A2})
     check("POST /api/password 修改密码", code == 200, "code=%s %s" % (code, body[:80]))
     w4 = Web()
-    code, _ = w4.post("/login", {"user": U_A, "pass": PASS_A2})
+    code, _ = web_login(w4, U_A, PASS_A2)
     check("新密码可登录", code == 200, "code=%s" % code)
     w5 = Web()
-    code, _ = w5.post("/login", {"user": U_A, "pass": PASS_A})
-    check("旧密码已失效", code == 200 and not any(c.name for c in w5.cj), "")
+    code, _ = web_login(w5, U_A, PASS_A)
+    check("旧密码已失效",
+          code in (401, 403) and not any(c.name == "dailylog_token" for c in w5.cj),
+          "code=%s" % code)
 
     # ============ 4) 页面 ============
     print("[e2e] 4. 页面", flush=True)
     w6 = Web()
-    w6.post("/login", {"user": U_A, "pass": PASS_A2})
+    web_login(w6, U_A, PASS_A2)
+    # 0.8.7：设置页收敛为全站唯一的 /settings.html（由主站提供），水电费站不再
+    # 自带设置页，访问一律 302 指过去 —— 所以这里断言的是「正确指向」而不是 200。
     code, body = w6.get("/settings.html")
-    check("已登录访问 /shop_settings.html", code == 200 and "API" in body, "code=%s" % code)
+    check("已登录访问 /settings.html 302 到主站设置页", code == 302, "code=%s" % code)
     code, body = w6.get("/")
     check("已登录访问首页", code == 200, "code=%s" % code)
     code, body = w6.get("/data.js")

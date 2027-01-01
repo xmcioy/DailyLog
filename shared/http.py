@@ -68,11 +68,26 @@ def cache_headers(cache_control=None, extra=None):
 
 def send_bytes(handler, status, body, content_type, extra_headers=None,
                cache_control=None):
-    """发送字节响应：Content-Length 恒等给出，HEAD 时不写 body。"""
+    """发送字节响应：Content-Length 恒等给出，HEAD 时不写 body。
+
+    0.8.30：错误响应（``status >= 400``）一律发 ``Connection: close`` 并置
+    ``close_connection``，主动掐断长连接。
+
+    历史踩坑（实测可复现）：utility 的 Handler 声明 ``protocol_version = "HTTP/1.1"``
+    启用长连接，而鉴权失败分支在读取请求体之前就 ``return``，``Content-Length``
+    声明的那些字节留在 socket 缓冲区里；同一条连接上的下一个请求解析 requestline
+    时读到这段残留，method 被解析成未知值，命中 ``__getattr__`` 的 ``do_`` 兜底
+    返回 405。nginx 的 ``upstream keepalive`` 会复用连接，用户侧表现为
+    「偶发 405 Method Not Allowed」（``deploy_all.sh`` 自检也会随机报错）。
+    在错误响应上直接断开，脏连接就不可能回到复用池。
+    """
     body = body or b""
     handler.send_response(status)
     handler.send_header("Content-Type", content_type)
     handler.send_header("Content-Length", str(len(body)))
+    if status >= 400:
+        handler.close_connection = True
+        handler.send_header("Connection", "close")
     if cache_control:
         handler.send_header("Cache-Control", cache_control)
     # extra_headers 支持 dict 或 [(k, v), ...]：Set-Cookie 可能有多条同名头，

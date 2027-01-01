@@ -5,7 +5,11 @@
 --   - 与 db/schema.sql（SQLite 版）结构一致，方言为 MySQL 8 / MariaDB 兼容
 --   - 建库与授权由部署步骤完成（utilitylog 库 + 专用低权限用户），本文件仅建表
 --   - family_members 实现家庭共享（共享成员权限等同拥有者）
---   - 使用方式（应用用户在 utilitylog 库上执行）:
+--   - **只含 util_ 前缀表**。user_users / user_settings 等 user_ 前缀表归主站
+--     （唯一身份源）统一管理，业务账号 dailylog_util 对 user_ 前缀只有只读权限，
+--     在这里建会撞 ERROR 1142（CREATE command denied）。历史遗留的这三段已在
+--     0.8.30 移除，结构变更统一走 scripts/dailylog_migrate.py。
+--   - 使用方式（应用用户在 dailylog 库上执行）:
 --       mysql -h<host> -P<port> -u<user> -p utilitylog < db/schema.mysql.sql
 -- ============================================================
 
@@ -157,22 +161,6 @@ CREATE TABLE IF NOT EXISTS util_bill_tiers (
     KEY idx_bill_tiers_bill (bill_type, bill_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- ============================================================
--- 多用户表（0.2 起启用）
--- ============================================================
-
--- 用户表（0.7.0 起仅作历史数据/兜底，**不再是认证源**）
-CREATE TABLE IF NOT EXISTS user_users (
-    id            BIGINT NOT NULL AUTO_INCREMENT,
-    username      VARCHAR(64) NOT NULL,            -- 登录名
-    password_hash VARCHAR(512) NOT NULL,           -- PBKDF2 哈希（历史字段，不再校验）
-    display_name  VARCHAR(128),
-    created_at    DATETIME NOT NULL DEFAULT NOW(),
-    is_active     TINYINT NOT NULL DEFAULT 1,
-    PRIMARY KEY (id),
-    UNIQUE KEY uq_users_username (username)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-
 -- 统一身份映射表（0.7.0）：id / username 均来自 ShoppingLog users 表
 CREATE TABLE IF NOT EXISTS util_unified_users (
     id           BIGINT NOT NULL,                  -- = shoppinglog.users.id
@@ -182,29 +170,6 @@ CREATE TABLE IF NOT EXISTS util_unified_users (
     synced_at    DATETIME NOT NULL DEFAULT NOW(),
     PRIMARY KEY (id),
     UNIQUE KEY uq_unified_users_username (username)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-
--- 用户 API Token
-CREATE TABLE IF NOT EXISTS api_tokens (
-    id         BIGINT NOT NULL AUTO_INCREMENT,
-    user_id    BIGINT NOT NULL,
-    token      VARCHAR(255) NOT NULL,              -- secrets.token_urlsafe(32)
-    scope      VARCHAR(32) NOT NULL DEFAULT 'bill:write',
-    expires_at VARCHAR(32),                        -- 过期时间（NULL 永不过期）
-    created_at DATETIME NOT NULL DEFAULT NOW(),
-    last_used  VARCHAR(32),
-    PRIMARY KEY (id),
-    UNIQUE KEY uq_api_tokens_token (token)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-
--- 用户设置（模型 API / 展示偏好等）
-CREATE TABLE IF NOT EXISTS user_settings (
-    user_id        BIGINT NOT NULL PRIMARY KEY,
-    model_api_base VARCHAR(512),
-    model_api_key  TEXT,
-    model_name     VARCHAR(128),
-    theme          VARCHAR(16) DEFAULT 'light',
-    updated_at     VARCHAR(32)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ------------------------------------------------------------

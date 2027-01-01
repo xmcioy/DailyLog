@@ -37,7 +37,7 @@ for arg in "$@"; do
     --no-wait) WAIT=0 ;;
     shoppinglog|utilitylog) TARGETS+=("$arg") ;;
     -h|--help) sed -n '1,25p' "$0"; exit 0 ;;
-    *) dc_die "未知参数: $arg（可选 shoppinglog / utilitylog / --no-wait）" ;;
+    *) dc_die "未知参数: ${arg}（可选 shoppinglog / utilitylog / --no-wait）" ;;
   esac
 done
 if [ "${#TARGETS[@]}" -eq 0 ]; then

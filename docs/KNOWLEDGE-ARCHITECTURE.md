@@ -77,7 +77,7 @@
    ↓
 server.py 落临时文件 → local_ocr.ocr_fields()
    ↓
-ocr_bin(): 定位 ~/myapp/shoppinglog/bin/ocr_vision
+ocr_bin(): 定位 ~/myapp/dailylog/shop/bin/ocr_vision
            └─ 不存在则 swiftc -O 现场编译 ocr_vision.swift
    ↓
 ocr_vision.swift: VNRecognizeTextRequest（zh-Hans/en-US）
@@ -122,7 +122,7 @@ health_score.score_food(): 纯规则算 0-100 分
 ### 3.6 部署分离模型
 
 - 源码：`$HOME/project/DailyLog`（git 仓库，只放代码文档）
-- 运行数据：`$HOME/myapp/shoppinglog`（config / data / images / exports / logs，升级不触碰）
+- 运行数据：`$HOME/myapp/dailylog/shop`（config / data / images / exports / logs，升级不触碰）
 - 环境变量 `SHOPLOG_ROOT` 指向运行目录；`SHOPLOG_APP` 指向 OCR 二进制目录
 - `site/images` 是指向 `$APP/images` 的软链，不提交
 - `scripts/deploy.sh --install` 首次部署 / 默认升级（拉取+重启+健康检查）
@@ -134,7 +134,7 @@ health_score.score_food(): 纯规则算 0-100 分
 - 线上服务在跑：`127.0.0.1:8787` 返回 `{"ok":true,...,"version":"0.2.0"}`，nginx 监听 8088
 - 实际后端是 **MySQL**（`config.local.json` engine=mysql，端口 9306），非默认 SQLite
 - 实际解释器是 WorkBuddy 内置 **Python 3.11**（`MarvisAgent/.../python311`），**系统 `python3` 与托管 3.13 均无 `pymysql`**
-- `~/myapp/shoppinglog/` 下**没有 `docs/` 目录**
+- `~/myapp/dailylog/shop/` 下**没有 `docs/` 目录**
 - 仓库有 4 个 remote，其中 2 个 URL 内嵌明文凭据（GitHub `gho_` token、Gitea token）
 
 ---
@@ -168,7 +168,7 @@ health_score.score_food(): 纯规则算 0-100 分
 
 实测：空运行目录启动 `server.py` → `sqlite3.OperationalError: no such table: items`，进程直接退出。原因是 `SCHEMA_SQL.exists()` 为 False 跳过了建表，随即 `ALTER TABLE items ADD COLUMN user_id` 打在不存在的表上。
 
-线上没暴露此问题，因为 `~/myapp/shoppinglog/` 虽无 `docs/`，但 MySQL 库里的表是早前手工建好的。
+线上没暴露此问题，因为 `~/myapp/dailylog/shop/` 虽无 `docs/`，但 MySQL 库里的表是早前手工建好的。
 
 ### 🟠 P1-2：`migrate.py` 同样路径错误 + 目录未创建
 
@@ -208,7 +208,7 @@ health_score.score_food(): 纯规则算 0-100 分
 ## 6. 未核实事项
 
 - MySQL 生产库的实际表结构与列（`pymysql` 仅存在于 WorkBuddy 内置 3.11 解释器，本轮未直连读取，避免对生产库产生写操作；上表列结构依据 `docs/schema.sql` 与代码）
-- `swiftc` 现场编译 `ocr_vision.swift` 是否在当前环境成功（`~/myapp/shoppinglog/bin/ocr_vision` 已存在，但未验证其新鲜度与识别质量）
+- `swiftc` 现场编译 `ocr_vision.swift` 是否在当前环境成功（`~/myapp/dailylog/shop/bin/ocr_vision` 已存在，但未验证其新鲜度与识别质量）
 - nginx 实际生效配置与 `site/images` 软链是否正常
 - 腾讯文档同步链路（`SKILL.md` 第 7 步要求同步到腾讯文档，本轮未见对应脚本）
 

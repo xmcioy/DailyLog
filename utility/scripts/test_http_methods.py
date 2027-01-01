@@ -137,6 +137,56 @@ def probe_methods(label, base, path="/"):
         check(f"{label} {m} -> 405", code == 405, f"实际 {code}")
 
 
+def probe_keepalive_poison(base, label):
+    """回归：错误响应不得污染长连接（0.8.30）。
+
+    现场：``POST /api/mcp`` 带 body -> 401，但服务端在读取请求体之前就返回，
+    ``Content-Length`` 声明的字节留在 socket 缓冲区；同一条连接上的下一个请求
+    解析 requestline 时读到残留，method 变成未知值，落到 ``__getattr__`` 兜底
+    返回 405。nginx ``upstream keepalive`` 复用连接，用户侧表现为「偶发 405」，
+    ``deploy_all.sh`` 的自检也随机失败。
+
+    断言：401 响应必须带 ``Connection: close``，且该连接上不可能再出现 405。
+    """
+    host_port = base.replace("http://", "").split(":")
+    host, port = host_port[0], int(host_port[1])
+    conn = socket.create_connection((host, port), timeout=5)
+    conn.settimeout(5)
+    try:
+        body = b'{"jsonrpc":"2.0","id":1,"method":"initialize"}'
+        req = (f"POST /api/mcp HTTP/1.1\r\nHost: {host}\r\n"
+               f"Content-Type: application/json\r\n"
+               f"Content-Length: {len(body)}\r\n\r\n").encode() + body
+        conn.sendall(req)
+        data = b""
+        while b"\r\n\r\n" not in data and len(data) < 8192:
+            chunk = conn.recv(4096)
+            if not chunk:
+                break
+            data += chunk
+        text = data.decode("latin-1", "replace")
+        first = text.split("\r\n", 1)[0]
+        parts = first.split()
+        code = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else None
+        check(f"{label} POST 带 body -> 401", code == 401, f"实际 {code}")
+        check(f"{label} 401 带 Connection: close（脏连接不回池）",
+              "connection: close" in text.lower(), text[:200])
+
+        # 同连接再发一个请求：连接应已被服务端关闭，绝不能得到 405
+        nxt = b""
+        try:
+            conn.sendall(f"GET / HTTP/1.1\r\nHost: {host}\r\n\r\n".encode())
+            nxt = conn.recv(4096)
+        except Exception:
+            nxt = b""
+        nxt_first = (nxt.split(b"\r\n", 1)[0].decode("latin-1")
+                     if nxt else "<connection closed>")
+        check(f"{label} 401 之后同连接不复用脏请求（不得出现 405）",
+              "405" not in nxt_first, nxt_first)
+    finally:
+        conn.close()
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("-v", "--verbose", action="store_true")
@@ -167,6 +217,8 @@ def main():
         else:
             probe_methods("utility", ubase, "/")
             probe_methods("utility/api", ubase, "/api/me")
+            print("\n[keepalive] 错误响应不得污染长连接")
+            probe_keepalive_poison(ubase, "utility")
 
         # ---------------- 主站服务 ----------------
         sapp = tmp / "shop"

@@ -55,7 +55,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / "scripts"
 
 import db_backend as D  # noqa: E402
 
-BILL_TABLES = ("bills_water", "bills_electric", "bills_gas")
+# 0.8.30：表名统一带 util_ 前缀。DailyLog 单库多前缀隔离后，本服务在 dailylog 库里
+# 只拥有 util_* 表；脚本后半段（tier_detail 修正、pufa 回填、校验）原本已硬编码
+# util_bills_electric / util_bill_tiers，这里补上同一口径，避免 SHOW COLUMNS 报 1146。
+BILL_TABLES = ("util_bills_water", "util_bills_electric", "util_bills_gas")
 
 DDL_SQLITE = """
 CREATE TABLE IF NOT EXISTS util_bill_tiers (
@@ -274,7 +277,7 @@ def _fix_tier_detail(conn):
     # 清理水费/燃气里被误写入的峰谷价键
     cleaned = 0
     polluted = ("峰价", "谷价", "峰加价", "谷加价")
-    for table in ("bills_water", "bills_gas"):
+    for table in ("util_bills_water", "util_bills_gas"):
         for r in conn.execute(
                 f"SELECT id, tier_detail FROM {table} WHERE tier_detail IS NOT NULL").fetchall():
             try:
@@ -391,11 +394,11 @@ def main():
         else:
             tables = {r[0] for r in conn.execute(
                 "SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
-        if "bill_tiers" not in tables:
-            print("bill_tiers: 缺失")
+        if "util_bill_tiers" not in tables:
+            print("util_bill_tiers: 缺失")
             ok = False
         else:
-            print("bill_tiers: OK")
+            print("util_bill_tiers: OK")
         # 不变式抽查：有 tiers 的账单必须满足 base + Σ加价 = amount
         bad = conn.execute(
             "SELECT t.bill_id AS bill_id, b.amount AS amount, b.base_amount AS base_amount, "

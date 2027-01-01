@@ -65,7 +65,7 @@ PY="$(resolve_python)"
 LAUNCHD_LABEL="${UL_LAUNCHD_LABEL:-com.$(id -un).utility-auth}"
 PLIST="$HOME/Library/LaunchAgents/$LAUNCHD_LABEL.plist"
 
-DB_NAME="${UL_DB_NAME:-utilitylog}"
+DB_NAME="${UL_DB_NAME:-dailylog}"
 DB_USER="${UL_DB_USER:-ul_app}"
 DB_PASS="${UL_DB_PASS:-}"
 MYSQL_HOST="${UL_MYSQL_HOST:-127.0.0.1}"
@@ -73,7 +73,7 @@ MYSQL_PORT="${UL_MYSQL_PORT:-9306}"
 MYSQL_ROOT_USER="${UL_MYSQL_ROOT_USER:-root}"
 MYSQL_ROOT_PASS="${UL_MYSQL_ROOT_PASS:-}"
 AUTH_PORT="${UL_AUTH_PORT:-8099}"
-NGINX_PORT="${UL_NGINX_PORT:-8089}"
+NGINX_PORT="${UL_NGINX_PORT:-8088}"
 # 独立进程模式（launchd 不可用时）的 PID 记录文件
 PIDFILE="$APP_DIR/.auth_server.pid"
 
@@ -81,11 +81,11 @@ PIDFILE="$APP_DIR/.auth_server.pid"
 # 本机统一用中心化 supervisord 托管各服务（与 ShoppingLog 同一约定）：
 #   主配置 $HOME/myapp/supervisor/supervisord.conf，服务 ini 放 conf.d/*.ini，
 #   9001 Web 面板，supervisord 自身由 launchd（com.<user>.supervisord）开机自启。
-# deploy.sh 只负责：往 conf.d/ 写 utilitylog.ini + reread/update/restart，
+# deploy.sh 只负责：往 conf.d/ 写 dailylog-util.ini + reread/update/restart，
 # 绝不另起第二个 supervisord 实例（否则两套托管抢 8099 端口）。
 # 没有中心化 supervisord 的机器 → 回退 launchd → 独立守护进程链路。
 SUP_CONF="${UL_SUPERVISOR_CONF:-$HOME/myapp/supervisor/supervisord.conf}"
-SUP_PROG="utilitylog"
+SUP_PROG="dailylog-util"
 
 # 找 supervisorctl：环境变量 > supervisor 自带的那个（uv 3.14） > PATH 上的
 find_supctl() {
@@ -103,23 +103,41 @@ supervisor_alive() {
   dc_sup_alive
 }
 
-# 往 conf.d/ 写 utilitylog.ini（幂等；与 shoppinglog.ini 同一风格）
+# 往 conf.d/ 写 dailylog-util.ini（仅在不存在时生成）
+#
+# 0.8.30：
+#   · 程序名由 utilitylog 改为 dailylog-util —— 旧名会和改名后的 dailylog-util.ini
+#     同时被纳管，两个进程抢同一个 8099，后起的那个必然进 BACKOFF。
+#   · 已存在的 ini **不再覆盖**：那份配置含本机人工维护的内部共享密钥与源码仓 cwd，
+#     部署脚本重写只会把它改坏。
+#   · 首次生成时 cwd 指向源码仓 REPO_DIR（shared/ 在仓库根，以运行目录为 cwd 会
+#     直接 ModuleNotFoundError: No module named 'shared'）。
 write_supervisor_program() {
-  local ini_dir ini
+  local ini_dir ini tok extra
   ini_dir="$(dirname "$SUP_CONF")/conf.d"
   mkdir -p "$ini_dir"
   ini="$ini_dir/$SUP_PROG.ini"
+  if [ -f "$ini" ]; then
+    log "supervisord 配置已存在，保持不动: $ini"
+    return 0
+  fi
+  tok=""
+  if [ -f "$APP_DIR/auth_config.json" ]; then
+    tok="$("$PY" -c 'import json,sys;print(json.load(open(sys.argv[1])).get("internal_token",""))' \
+      "$APP_DIR/auth_config.json" 2>/dev/null || true)"
+  fi
+  extra=""
+  [ -n "$tok" ] && extra=",DAILYLOG_INTERNAL_TOKEN=\"$tok\""
   cat > "$ini" <<EOF
-; UtilityLog auth_server（127.0.0.1:${AUTH_PORT}，nginx ${NGINX_PORT} 反代过来）
-; 数据/配置/图片: $APP_DIR ；源码: $REPO_DIR（monorepo: \$HOME/project/DailyLog/utility）
-; 由 deploy.sh 生成（upgrade 幂等刷新）；手动: supervisorctl -c $SUP_CONF restart $SUP_PROG
-; 0.7.0：认证改由 ShoppingLog 统一负责（同一套用户 + shopping_token Cookie），
-;         本进程只作 /utility/ 子路径下的网关；内部共享密钥在 $APP_DIR/auth_config.json
+; DailyLog 水电费服务（${SUP_PROG}）—— 监听 127.0.0.1:${AUTH_PORT}
+; 数据/配置/图片: $APP_DIR ；源码（cwd）: ${REPO_DIR}（shared/ 在仓库根，必须以其为 cwd）
+; 由 deploy.sh 首次生成；手动: supervisorctl -c $SUP_CONF restart ${SUP_PROG}
+; 认证统一走 dailylog-auth（8786）；内部共享密钥在 $APP_DIR/auth_config.json
 
-[program:$SUP_PROG]
+[program:${SUP_PROG}]
 command=$PY auth_server.py
-directory=$APP_DIR
-environment=UL_APP_DIR="$APP_DIR",UL_BACKEND="mysql",UL_PUBLIC_PREFIX="/utility",UL_SHOPLOG_AUTH_BASE="${UL_SHOPLOG_AUTH_BASE:-http://127.0.0.1:8787}",PYTHONUNBUFFERED="1"
+directory=$REPO_DIR
+environment=DAILYLOG_UTIL_DIR="$APP_DIR",DAILYLOG_UTIL_PORT="${AUTH_PORT}",DAILYLOG_UTIL_BACKEND="mysql",DAILYLOG_UTIL_PREFIX="/utility",DAILYLOG_AUTH_BASE="${UL_SHOPLOG_AUTH_BASE:-http://127.0.0.1:8786}",PYTHONUNBUFFERED="1"$extra
 autostart=true
 autorestart=true
 startsecs=3
@@ -241,7 +259,7 @@ UtilityLog deploy.sh 0.5.4
   ./deploy.sh upgrade    升级（git pull + 同步程序 + schema 变更与迁移
                           + 重启 + 验证 + 端到端回归）
 
-服务托管优先级（0.5.4）：supervisord（已装则自动接管，supervisorctl status utilitylog
+服务托管优先级（0.5.4）：supervisord（已装则自动接管，supervisorctl status dailylog-util
 可查状态）→ launchd → 独立守护进程。supervisord 自身的开机自启 plist 由 upgrade
 自动生成到 ~/Library/LaunchAgents/，注册命令见升级输出提示。
 
@@ -255,7 +273,7 @@ UtilityLog deploy.sh 0.5.4
   UL_INTERNAL_AUTH_TOKEN 内部共享密钥（默认从主站 config.local.json 读取）
   UL_SHOPLOG_CONFIG     主站运行配置路径（默认 $HOME/myapp/dailylog/shop/config.local.json）
   UL_APP_DIR            运行目录（默认 $HOME/myapp/dailylog/util）
-  UL_DB_NAME            数据库名（默认 utilitylog）
+  UL_DB_NAME            数据库名（默认 dailylog）
   UL_DB_USER            低权限应用账号（默认 ul_app）
   UL_DB_PASS            应用账号密码（install 未指定则自动生成）
   UL_MYSQL_HOST          MySQL 主机（默认 127.0.0.1）
@@ -263,7 +281,7 @@ UtilityLog deploy.sh 0.5.4
   UL_MYSQL_ROOT_USER    MySQL 管理账号（默认 root）
   UL_MYSQL_ROOT_PASS    MySQL 管理密码（install 必填，交互输入或环境变量）
   UL_AUTH_PORT          auth_server 监听端口（默认 8099）
-  UL_NGINX_PORT         nginx 反代端口（默认 8089，仅用于验证）
+  UL_NGINX_PORT         nginx 单入口端口（默认 8088，仅用于验证）
   UL_SKIP_E2E           设为 1 可跳过端到端回归（仅限排障，默认不跳过）
 EOF
 }
@@ -357,7 +375,7 @@ write_auth_config() {
   fi
   if [ -z "${token:-}" ]; then
     token=$("$PY" -c "import secrets;print(secrets.token_urlsafe(32))")
-    warn "主站未配置 internal_auth_token，已为本次部署生成临时密钥（仅写入 $cfg）"
+    warn "主站未配置 internal_auth_token，已为本次部署生成临时密钥（仅写入 ${cfg}）"
     warn "需在主站 config.local.json 里补上同名的 internal_auth_token，否则统一登录校验会返回 403"
   fi
 
@@ -391,7 +409,7 @@ os.chmod(tmp, 0o600)
 os.replace(tmp, path)
 PYEOF
   chmod 600 "$cfg"
-  log "已写入统一认证配置 $cfg（auth_base=$base，密钥不进日志/仓库）"
+  log "已写入统一认证配置 ${cfg}（auth_base=${base}，密钥不进日志/仓库）"
 }
 
 write_plist() {
@@ -470,7 +488,7 @@ start_standalone() {
   warn "launchd 注册不可用（当前环境无 GUI 会话上下文），回退为独立守护进程"
   local ensure="$APP_DIR/scripts/ensure_service.sh"
   if [ ! -f "$ensure" ]; then
-    warn "未找到 $ensure，退回普通后台启动（进程可能随会话被回收）"
+    warn "未找到 ${ensure}，退回普通后台启动（进程可能随会话被回收）"
     (
       cd "$APP_DIR"
       UL_APP_DIR="$APP_DIR" UL_BACKEND=mysql \
@@ -559,21 +577,54 @@ restart_service() {
 }
 
 apply_schema() {
-  # 幂等建表（schema 均为 CREATE TABLE IF NOT EXISTS）
-  log "执行幂等 schema（$APP_DIR/db/schema.mysql.sql）"
-  mysql_app "$DB_NAME" < "$APP_DIR/db/schema.mysql.sql"
+  # 幂等建表。这里不能直接把 schema 整份喂给 mysql：
+  # MySQL 对 ``CREATE TABLE IF NOT EXISTS`` **已存在的表** 仍然要校验 CREATE
+  # 权限（以及外键语句要校验被引用表的 REFERENCES 权限），而 dailylog_util 在
+  # 授权收敛后对个别 util_ 表没有 DDL 权限，整份执行必然撞 ERROR 1142 把部署
+  # 打断。正确做法是先探测表存在性，只把**缺失表**的建表语句送去执行。
+  log "执行幂等 schema（$APP_DIR/db/schema.mysql.sql，仅缺失表）"
+  local existing
+  existing="$(mysql_app -N -e "SELECT table_name FROM information_schema.tables WHERE table_schema='$DB_NAME'")"
+  "$PY" - "$APP_DIR/db/schema.mysql.sql" "$existing" <<'PYEOF' | mysql_app "$DB_NAME"
+import re
+import sys
+import pathlib
+
+raw = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
+present = {t.lower() for t in sys.argv[2].split()}
+
+clean = "\n".join(l for l in raw.splitlines() if not l.strip().startswith("--"))
+keep = []
+for stmt in clean.split(";"):
+    stmt = stmt.strip()
+    if not stmt:
+        continue
+    m = re.match(r"CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+`?(\w+)`?", stmt, re.I)
+    if m and m.group(1).lower() in present:
+        continue                      # 表已存在：跳过，避免无意义的 1142
+    keep.append(stmt)
+
+if not keep:
+    sys.stderr.write("[schema] 所有表均已存在，跳过建表\n")
+sys.stdout.write(";\n".join(keep) + (";\n" if keep else ""))
+PYEOF
 }
 
 run_migration() {
   # $1=脚本文件名（相对 db/migrations/） $2=说明
-  local mig="$APP_DIR/db/migrations/$1"
+  #
+  # 迁移脚本属于「代码」，必须从**源码仓**执行：它 import shared.*，而 shared
+  # 只在源码仓根下；运行目录（APP_DIR）只放数据 / 配置 / 日志，没有 shared。
+  # 服务进程自身也是以源码仓 utility/ 为 cwd 启动的，这里保持一致。
+  # UL_APP_DIR 仍指向运行目录，数据写入位置不变。
+  local mig="$REPO_DIR/db/migrations/$1"
   if [ ! -f "$mig" ]; then
     log "跳过迁移（未找到 $1）"
     return 0
   fi
   log "执行迁移: $1（$2）"
-  ( cd "$APP_DIR" && UL_BACKEND=mysql UL_APP_DIR="$APP_DIR" \
-      "$PY" "db/migrations/$1" ) || die "迁移失败（$1），请检查后重试（数据未被破坏）"
+  ( cd "$REPO_DIR" && UL_BACKEND=mysql UL_APP_DIR="$APP_DIR" \
+      "$PY" "$mig" ) || die "迁移失败（$1），请检查后重试（数据未被破坏）"
 }
 
 apply_migrations() {
@@ -612,39 +663,46 @@ verify() {
     warn "未登录跳转目标不含 /login.html?next=（收到: ${login_loc:-<空>}），统一登录入口可能没接上"
   fi
 
-  if [ "${NGINX_PORT}" != "${AUTH_PORT}" ]; then
+  # 0.8.30：单入口架构下 nginx 是 8088，水电费走 /utility/ 前缀，MCP 端点为
+  # /utility/api/mcp（旧 8089 独立站点已下线）。端口没在监听就跳过这段，
+  # 不再刷一排 000000 假警告；单入口的完整联合验证在 deploy_all.sh --check-only。
+  if [ "${NGINX_PORT}" != "${AUTH_PORT}" ] && port_open "${NGINX_PORT}"; then
     local ngx_code ngx_mcp_code ngx_big_code
-    ngx_code=$(http_code "$NGINX_PORT" /login.html)
-    ngx_mcp_code=$(post_code "$NGINX_PORT" /mcp)
+    ngx_code=$(http_code "$NGINX_PORT" /utility/login.html)
+    ngx_mcp_code=$(post_code "$NGINX_PORT" /utility/api/mcp)
     # 大 body 探测：账单上传的 PDF 可到 20MB，nginx client_max_body_size
     # 默认 1MB 会在应用层之前返回 413（未鉴权大 body 正常应先拿到 401）
     local bigf; bigf=$(mktemp)
     dd if=/dev/zero of="$bigf" bs=1048576 count=2 status=none
     ngx_big_code=$(curl -s --noproxy '*' -o /dev/null -w '%{http_code}' --max-time 10 \
       -X POST -H 'Content-Type: application/json' --data-binary @"$bigf" \
-      "http://127.0.0.1:$NGINX_PORT/mcp" 2>/dev/null || echo 000)
+      "http://127.0.0.1:$NGINX_PORT/utility/api/mcp" 2>/dev/null || echo 000)
     rm -f "$bigf"
-    echo "  nginx 反代 :${NGINX_PORT} /login.html  -> ${ngx_code}（期望 302 到统一登录页）"
-    echo "  nginx 反代 :${NGINX_PORT} /mcp(POST 未鉴权) -> ${ngx_mcp_code}（期望 401，MCP 与前端同端口）"
-    echo "  nginx 反代 :${NGINX_PORT} /mcp(2MB 大body) -> ${ngx_big_code}（期望 401；413 = client_max_body_size 太小，账单上传会被挡）"
+    echo "  nginx 单入口 :${NGINX_PORT} /utility/login.html -> ${ngx_code}（期望 302 到统一登录页）"
+    echo "  nginx 单入口 :${NGINX_PORT} /utility/api/mcp(POST 未鉴权) -> ${ngx_mcp_code}（期望 401）"
+    echo "  nginx 单入口 :${NGINX_PORT} /utility/api/mcp(2MB 大body) -> ${ngx_big_code}（期望 401；413 = client_max_body_size 太小）"
     if [ "$ngx_code" != "302" ] && [ "$ngx_code" != "200" ]; then
-      warn "nginx 反代 /login.html 返回 ${ngx_code}（期望 302；单入口上线后旧 8089 站点应改 301 到新入口）"
+      warn "nginx 单入口 /utility/login.html 返回 ${ngx_code}（期望 302 到统一登录页）"
     fi
     if [ "$ngx_mcp_code" != "401" ]; then
-      warn "nginx 反代 /mcp 未返回 401（MCP HTTP 端点异常，请检查 auth_server 是否为新版）"
+      warn "nginx 单入口 /utility/api/mcp 未返回 401（MCP HTTP 端点异常，请检查 auth_server 是否为新版）"
     fi
     if [ "$ngx_big_code" = "413" ]; then
-      warn "nginx client_max_body_size 过小：账单上传（≤20MB）会被 413 拦截，请在反代配置中加 client_max_body_size 25m"
+      warn "client_max_body_size 过小：账单上传（≤20MB）会被 413 拦截，请在反代配置中加 client_max_body_size 25m"
     fi
+  else
+    log "未探测 nginx :${NGINX_PORT}（端口未监听，或与直连端口相同）——单入口验证见 deploy_all.sh --check-only"
   fi
 
   # 表检查按「核心表是否缺失」判定，不写死总数 —— 版本新增表时不会误报
+  # 0.8.30：表名统一带 util_ 前缀（单库多前缀隔离后本服务只拥有 util_ 前缀）；
+  # 旧的 users / api_tokens 已分别归主站 user_users 与废弃删除，不再计入。
   local missing
   missing=$(mysql_app -N -e "
     SELECT COUNT(*) FROM (
-      SELECT 'users' t UNION ALL SELECT 'families' UNION ALL SELECT 'api_tokens'
-      UNION ALL SELECT 'family_members' UNION ALL SELECT 'unified_users'
-      UNION ALL SELECT 'bills_water' UNION ALL SELECT 'bills_electric' UNION ALL SELECT 'bills_gas'
+      SELECT 'util_families' t UNION ALL SELECT 'util_family_members'
+      UNION ALL SELECT 'util_unified_users'
+      UNION ALL SELECT 'util_bills_water' UNION ALL SELECT 'util_bills_electric' UNION ALL SELECT 'util_bills_gas'
     ) core
     WHERE core.t NOT IN (
       SELECT table_name FROM information_schema.tables WHERE table_schema='${DB_NAME}'
@@ -663,13 +721,17 @@ verify() {
 run_unit_tests() {
   # 后端层单元测试（0.5.2 接入）：SQL 方言与后端选择优先级是纯函数测试，
   # 不需要数据库，但正是「不报错、结果不对」那类静默错误的回归防线。
-  local t="$APP_DIR/scripts/test_db_backend.py"
+  # 0.8.30：测试脚本属于「代码」，必须从源码仓 REPO_DIR 执行 —— 它 import
+  # db_backend → shared.config，而运行目录 APP_DIR 是平铺副本，没有 shared/。
+  local t="$REPO_DIR/scripts/test_db_backend.py"
   if [ ! -f "$t" ]; then
-    warn "未找到 $t，跳过后端层单元测试"
+    warn "未找到 ${t}，跳过后端层单元测试"
     return 0
   fi
   log "后端层单元测试（test_db_backend）..."
-  ( cd "$APP_DIR" && "$PY" "$t" ) \
+  # 这组用例本身就在验证「后端选择优先级」，必须给它干净环境：外部注入
+  # UL_BACKEND / UL_APP_DIR 会让「默认 sqlite」「环境变量优先」等用例误判。
+  ( cd "$REPO_DIR" && env -u UL_BACKEND -u UL_APP_DIR -u UL_DB -u UL_DB_NAME "$PY" "$t" ) \
     || die "后端层单元测试未通过 —— 该版本不可发布"
 }
 
@@ -680,13 +742,14 @@ run_e2e() {
     warn "已按 UL_SKIP_E2E=1 跳过端到端验证（不推荐）"
     return 0
   fi
-  local e2e="$APP_DIR/scripts/e2e_verify.py"
+  # 0.8.30：同 run_unit_tests，e2e 脚本从源码仓执行（依赖 shared/）。
+  local e2e="$REPO_DIR/scripts/e2e_verify.py"
   if [ ! -f "$e2e" ]; then
-    warn "未找到 $e2e，跳过端到端验证"
+    warn "未找到 ${e2e}，跳过端到端验证"
     return 0
   fi
   log "端到端回归验证（临时数据，跑完自动清理）..."
-  ( cd "$APP_DIR" && UL_BACKEND=mysql UL_APP_DIR="$APP_DIR" \
+  ( cd "$REPO_DIR" && UL_BACKEND=mysql UL_APP_DIR="$APP_DIR" \
       UL_REPO_DIR="$REPO_DIR" UL_PY="$PY" "$PY" "$e2e" --no-server ) \
     || die "端到端验证未通过 —— 该版本不可发布，请修复后再升级"
 }
@@ -747,7 +810,7 @@ SQL
   run_unit_tests
   run_e2e
 
-  log "首次部署完成。访问: http://127.0.0.1:$NGINX_PORT"
+  log "首次部署完成。访问: http://127.0.0.1:${NGINX_PORT}/utility/"
 }
 
 # ---------- 升级模式 ----------

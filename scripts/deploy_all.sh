@@ -51,7 +51,7 @@ for arg in "$@"; do
     --check-only)   CHECK_ONLY=1 ;;
     --skip-utility) SKIP_UTILITY=1 ;;
     -h|--help)      sed -n '1,40p' "$0"; exit 0 ;;
-    *) dc_die "未知参数: $arg（支持 --check-only / --skip-utility）" ;;
+    *) dc_die "未知参数: ${arg}（支持 --check-only / --skip-utility）" ;;
   esac
 done
 

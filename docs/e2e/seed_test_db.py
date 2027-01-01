@@ -60,9 +60,9 @@ def copy_tables(myconn, dbpath, tables=None):
 def main():
     # 生产配置路径可用 SHOPLOG_PROD_CONFIG / UTILITYLOG_PROD_CONFIG 覆盖（仅只读用途）
     shop_cfg = json.load(open(os.environ.get(
-        "SHOPLOG_PROD_CONFIG", "/Users/meria/myapp/shoppinglog/config.local.json")))["db"]
+        "SHOPLOG_PROD_CONFIG", "/Users/meria/myapp/dailylog/shop/config.local.json")))["db"]
     util_cfg = json.load(open(os.environ.get(
-        "UTILITYLOG_PROD_CONFIG", "/Users/meria/myapp/utilitylog/db_config.json")))["mysql"]
+        "UTILITYLOG_PROD_CONFIG", "/Users/meria/myapp/dailylog/util/db_config.json")))["mysql"]
 
     (SHOP_ROOT / "data").mkdir(parents=True, exist_ok=True)
     (UTIL_ROOT / "data").mkdir(parents=True, exist_ok=True)

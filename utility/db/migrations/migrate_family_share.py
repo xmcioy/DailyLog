@@ -83,8 +83,22 @@ def main():
     conn = D.get_conn()
     try:
         # 1) 建表
-        conn.execute(DDL_MYSQL if backend == "mysql" else DDL_SQLITE)
-        print("[ddl] family_members 就绪")
+        # MySQL：业务账号 dailylog_util 在授权收敛后对 util_ 表**没有 REFERENCES
+        # 权限**，带外键的 ``CREATE TABLE IF NOT EXISTS`` 即使表已存在也会先校验
+        # 权限并撞 ``ERROR 1142 REFERENCES command denied``。表已由 schema.mysql.sql
+        # 建好，这里先探测存在性，存在就跳过 DDL，只做数据回填（本脚本的本质职责）。
+        need_ddl = True
+        if backend == "mysql":
+            try:
+                conn.execute("SELECT 1 FROM util_family_members LIMIT 1")
+                need_ddl = False
+            except Exception:
+                need_ddl = True
+        if need_ddl:
+            conn.execute(DDL_MYSQL if backend == "mysql" else DDL_SQLITE)
+            print("[ddl] family_members 就绪")
+        else:
+            print("[ddl] family_members 已存在，跳过建表（仅回填数据）")
 
         # 2) 回填 owner
         # 孤儿家庭（user_id 指向已被删除的用户，如 e2e 清理残留）无法建 member
