@@ -144,7 +144,7 @@ def _request_json(url, method="GET", headers=None, payload=None, timeout=TIMEOUT
     except urllib.error.HTTPError as e:
         return e.code, None
     except Exception as e:  # 连接被拒 / 超时
-        _warn_once("conn:" + url, f"调用 ShoppingLog 认证接口失败({url}): {e}")
+        _warn_once("conn:" + url, f"调用主站认证接口失败({url}): {e}")
         return 0, None
 
 
@@ -185,7 +185,7 @@ def proxy_json(method, path, headers=None, body=b"", timeout=TIMEOUT):
 
 
 def _norm_user(obj):
-    """把 ShoppingLog 返回的用户信息收敛成本模块的统一结构。"""
+    """把主站返回的用户信息收敛成本模块的统一结构。"""
     if not isinstance(obj, dict):
         return None
     uid = obj.get("id")
@@ -239,7 +239,7 @@ def cache_clear():
 # ---------------------------------------------------------------- 身份校验
 
 def verify_session(token):
-    """校验会话 token（ShoppingLog 签发），返回统一用户 dict 或 None。"""
+    """校验会话 token（主站签发），返回统一用户 dict 或 None。"""
     if not token:
         return None
     key = "tok:" + token
@@ -259,7 +259,7 @@ def verify_session(token):
         _cache_put(key, None, NEGATIVE_TTL)
         return None
     if status == 0:
-        # ShoppingLog 不可达：不缓存，让下一次请求立即重试
+        # 主站不可达：不缓存，让下一次请求立即重试
         return None
     _cache_put(key, None, NEGATIVE_TTL)
     return None
@@ -342,9 +342,9 @@ def verify_apikey(api_key):
 
 
 def change_password(username, old_password, new_password):
-    """改密委托 ShoppingLog（唯一认证源），返回 (ok, message, new_token)。
+    """改密委托主站（唯一认证源），返回 (ok, message, new_token)。
 
-    统一后 UtilityLog 的 users 表不是认证源，自己 UPDATE 密码等于改了一个
+    统一后水电费子系统的用户表（user_users）不是认证源，自己 UPDATE 密码等于改了一个
     没人读的字段——用户会以为改成功了却登不进去。因此这里必须回环调用主站，
     并沿用主站的密码强度与轮换策略；成功后本次调用方负责重新种 Cookie。
     """
@@ -417,7 +417,7 @@ def _upsert(conn, user):
                 (disp, active, name),
             )
         return
-    # 同一 username 若历史映射到别的 id，以 ShoppingLog 为准对齐
+    # 同一 username 若历史映射到别的 id，以主站为准对齐
     conn.execute("DELETE FROM util_unified_users WHERE username=? AND id<>?", (name, uid))
     conn.execute(
         "UPDATE util_unified_users SET username=?, display_name=?, is_active=? WHERE id=?",

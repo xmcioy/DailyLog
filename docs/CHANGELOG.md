@@ -5,6 +5,31 @@
 
 ---
 
+## 0.8.36（2027-01-01）
+
+**补齐 0.8.35 遗漏的 9 处旧品牌（认证层当前架构描述）**
+
+0.8.35 扫的是「注释/输出里的品牌名」，漏掉了 `unified_auth` 里把旧品牌当**架构主语**用的句子——这些描述的是「现在认证源是谁」，属当前事实，不是历史叙述，必须一并订正。
+
+### 变更
+
+- `utility/scripts/unified_auth.py`（7 处）：`调用 ShoppingLog 认证接口失败` / `把 ShoppingLog 返回的用户信息` / `校验会话 token（ShoppingLog 签发）` / `ShoppingLog 不可达` / `改密委托 ShoppingLog（唯一认证源）` / `以 ShoppingLog 为准对齐` 中的主语统一为「主站」；`统一后 UtilityLog 的 users 表不是认证源` 改为「统一后水电费子系统的用户表（`user_users`）不是认证源」。
+- `utility/scripts/utility.py`（2 处）：`用户身份的唯一来源是 ShoppingLog 的 users 表` → `DailyLog 主站的 user_users 表`；`真正的密码校验在 ShoppingLog` → `在主站`。
+
+### 保留
+
+- `scripts/server.py:2107`「UtilityLog 的历史数据里 `user_id` 指向旧库 `user_users.id`」——历史数据说明。
+- `shared/__init__.py:3`「原 ShoppingLog / UtilityLog 合并后的公共实现」——合并史说明。
+- `shared/auth.py` 老账号 4 段哈希兼容、`docs/e2e/e2e_run.py` 对应用例名、`migrations/*` 与 `migrate_unified_users.py` / `import_local_apikeys.py` 的历史动作描述。
+
+### 验证
+
+- `run_tests.py`：**246 通过 / 0 失败**
+- `utility/scripts/e2e_verify.py`：**58 / 58**
+- `compileall` 通过
+
+---
+
 ## 0.8.35（2027-01-01）
 
 **代码层旧品牌与写死版本号收口（65 处）**

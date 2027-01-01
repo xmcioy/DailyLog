@@ -74,7 +74,7 @@ def get_conn():
 def user_id_by_name(username):
     """用户名 → 统一用户 id（业务表 user_id 一律用这个值）。
 
-    0.7.0 起用户身份的唯一来源是 ShoppingLog 的 users 表，本地只留一张
+    0.7.0 起用户身份的唯一来源是 DailyLog 主站的 user_users 表，本地只留一张
     ``unified_users`` 镜像（id 与主站一致）。业务 SQL 里的 util_families.user_id /
     bills_*.user_id / util_family_members.user_id 全部按这个 id 存，
     所以这里先查镜像、再退回历史 users 表（迁移脚本执行前的老库）。
@@ -109,7 +109,7 @@ def require_user(username, cmd):
 def hash_password(password: str) -> str:
     """历史注册用的密码哈希（0.7.0 起仅迁移脚本/测试使用）。
 
-    真正的密码校验在 ShoppingLog；这里保留是为了让老的 ``register`` 子命令
+    真正的密码校验在主站；这里保留是为了让老的 ``register`` 子命令
     在离线测试时仍能生成合法哈希。
 
     0.8.0 起生成格式与全站统一：``pbkdf2_sha256$salt$hash``（3 段 / 120000 次迭代），
