@@ -10,11 +10,14 @@
 | `user_` | `user_users`、`user_settings`、`user_system_settings`、`user_mcp_apikeys`、`user_imported_apikeys` | `dailylog-auth` |
 | `shop_` | `shop_items`、`shop_purchases`、`shop_settings`、`shop_food_items`、`shop_beauty_items`、`shop_clothing_items`、`shop_electronics_items`、`shop_health_items` | `dailylog-shop` |
 | `util_` | `util_families`、`util_family_members`、`util_bills_water`、`util_bills_electric`、`util_bills_gas`、`util_bill_tiers`、`util_unified_users`、`util_unified_user_migrations` | `dailylog-util` |
+| `trip_` | `trip_trips`、`trip_days`、`trip_items`、`trip_attachments` | `dailylog-shop`（旅游记录已并入主站进程） |
 
-将来旅游接入用 `trip_` 前缀，不动前面三类。
-
-**前缀即权限边界**：一个进程只能写自己前缀的表，对其他前缀最多 SELECT。
+**前缀即权限边界**（默认模式）：一个进程只能写自己前缀的表，对其他前缀最多 SELECT。
 `util_unified_users`（身份映射缓存）之所以放 `util_` 而不是 `user_`，就是因为它由水电费进程写入。
+
+> 例外：`dailylog_shop` 目前持有**库级 DML**（见第 3 章），前缀隔离对它不生效。
+> 这样做的好处是新增表（例如 `trip_` 四表）无需再逐表补 GRANT；代价是该账号能写
+> `user_*` / `util_*` 任意表。是否保留由运维决定，`check_db_grants.py` 会明确告警。
 
 ## 2. 建库与三个账号
 
@@ -37,8 +40,28 @@ CREATE USER 'dailylog_util'@'127.0.0.1' IDENTIFIED BY '<强密码-C>';
 | 账号 | 自己前缀 | 跨前缀 |
 |---|---|---|
 | `dailylog_auth` | `user_*` 全部读写 + DDL | 无 |
-| `dailylog_shop` | `shop_*` 全部读写 + DDL | `user_users`、`user_mcp_apikeys`、`user_system_settings` 只读 |
+| `dailylog_shop` | `shop_*` / `trip_*` 全部读写 + DDL（`shop_*` 部分）；**另持库级 DML** `dailylog.*` | 因库级 DML 实际可写任意前缀表（原设计为只读） |
 | `dailylog_util` | `util_*` 全部读写 + DDL（`util_unified_user_migrations` 只读） | `user_users`、`user_settings`、`user_mcp_apikeys`、`user_system_settings` 只读 |
+
+### 3.1 逐表授权 vs 库级授权
+
+两种模式都可用，区别只在“新增表要不要补 GRANT”：
+
+| | 逐表授权（原设计） | 库级 DML（`dailylog_shop` 现行） |
+|---|---|---|
+| 新增表 | 必须补 GRANT，漏了首次访问才 1142 | 自动可读写，无需操作 |
+| 权限边界 | 前缀隔离成立 | **前缀隔离失效**，可写 `user_*` / `util_*` |
+| DDL | 表级可含 CREATE/ALTER | 库级只授 DML，**结构变更仍只走管理凭据** |
+| 授权脚本 | `dailylog_p2_util_scope.sql` / `dailylog_p3_trip_scope.sql` | 一条 `GRANT SELECT, INSERT, UPDATE, DELETE ON dailylog.* TO ...` |
+
+`dailylog_shop` 切换为库级授权的命令（管理凭据）：
+
+```sql
+GRANT SELECT, INSERT, UPDATE, DELETE ON `dailylog`.* TO 'dailylog_shop'@'127.0.0.1';
+```
+
+> 想回到前缀隔离：先 `REVOKE SELECT, INSERT, UPDATE, DELETE ON dailylog.* FROM 'dailylog_shop'@'127.0.0.1'`，
+> 再执行 `dailylog_p3_trip_scope.sql` 补 `trip_*` 表级授权，最后跑 `check_db_grants.py` 复核。
 
 授权变更统一收敛到 `scripts/dailylog_p2_util_scope.sql`（幂等，可反复执行）：
 
@@ -81,6 +104,10 @@ python3 scripts/check_db_grants.py shop util  # 只查指定角色
 
 判定规则：自己前缀下每张现存表必须有写权限（`util_unified_user_migrations` 按设计只需 SELECT）、
 对其他前缀不得持有写权限。`scripts/deploy_all.sh` 第⑥步会自动跑，失败即中止部署。
+
+有效权限 = **表级 ∪ 库级**。库级授权（`GRANT ... ON dailylog.*`）在 `SHOW GRANTS` 里表名位置是
+`*`，0.8.40 之前解析器把它当成一张叫 `*` 的表，导致库级授权被完全忽略、自检误报“缺写权限”。
+识别到某角色持库级 DML 时，脚本会打印一条明确告警，并跳过逐表越权检查（库级必然覆盖全部表）。
 
 新增表后忘记授权，这个自检会先失败，而不是等用户点开页面才报 1142。
 

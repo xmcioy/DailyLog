@@ -11,6 +11,11 @@
 0.8.38：一个角色可以拥有**多个**前缀（旅游记录并入主站后由 dailylog_shop 负责
 ``trip_*``），因此 ``check_role`` 收前缀元组，不再是单值。
 
+0.8.40：支持**库级授权**（``GRANT ... ON `dailylog`.*``）。库级授权在 SHOW GRANTS
+里表名位置是 ``*``，旧解析把它当成一张叫 ``*`` 的表，于是库级授权对所有表都不生效，
+自检误报"缺写权限 trip_trips（现有: 无）"。现在合并计算有效权限（表级 ∪ 库级），
+并如实告警：持有库级写权限的角色，前缀隔离已放弃（可写任意前缀表）。
+
 检查项
 ------
 1. 每个角色对自己前缀下**所有现存表**都有写权限（INSERT/UPDATE/DELETE）
@@ -41,6 +46,10 @@ READONLY_BY_DESIGN = {
 }
 
 
+# 持有库级授权的角色（用于结尾汇总，避免把"前缀隔离已放弃"说成"跨前缀只读"）
+DB_LEVEL_ROLES: list[str] = []
+
+
 def load_db_config(path: str) -> dict:
     with open(path, "r", encoding="utf-8") as fp:
         raw = json.load(fp)
@@ -51,16 +60,29 @@ def load_db_config(path: str) -> dict:
     return raw
 
 
-def parse_grants(rows) -> dict:
-    """返回 {table: set(priv)}；表级授权才算，库级/全局授权忽略。"""
-    out: dict[str, set[str]] = {}
+def parse_grants(rows, dbname=None):
+    """解析 SHOW GRANTS，返回 (表级 {table: set(priv)}, 库级 set(priv))。
+
+    库级授权在 SHOW GRANTS 里是 ``ON `dailylog`.*``，表名位置为 ``*``；旧实现
+    把它当成一张叫 ``*`` 的表，导致库级授权对所有表都不生效（误报缺写权限）。
+    全局授权（``ON *.*``，通常是 USAGE）仍然忽略。
+    """
+    tbl: dict[str, set[str]] = {}
+    db_privs: set[str] = set()
     for (line,) in rows:
         m = GRANT_RE.match(line)
         if not m:
             continue
         privs = {p.strip().upper() for p in m.group("privs").split(",")}
-        out.setdefault(m.group("table"), set()).update(privs)
-    return out
+        db, table = m.group("db"), m.group("table")
+        if db == "*":
+            continue                      # 全局（USAGE 等），与单库授权无关
+        if table == "*":
+            if not dbname or db == dbname:
+                db_privs |= privs         # 本库的库级授权
+            continue
+        tbl.setdefault(table, set()).update(privs)
+    return tbl, db_privs
 
 
 def check_role(role: str, cfg_path: str, prefixes) -> list[str]:
@@ -83,11 +105,15 @@ def check_role(role: str, cfg_path: str, prefixes) -> list[str]:
     try:
         cur = conn.cursor()
         cur.execute("SHOW GRANTS")
-        grants = parse_grants(cur.fetchall())
+        grants, db_privs = parse_grants(cur.fetchall(), cfg.get("database"))
         cur.execute("SHOW TABLES")
         tables = [r[0] for r in cur.fetchall()]
     finally:
         conn.close()
+
+    def eff(table):
+        """有效权限 = 表级 ∪ 库级。库级授权（dailylog.*）对每个表都生效。"""
+        return grants.get(table, set()) | db_privs
 
     own = [t for t in tables if t.startswith(tuple(prefixes))]
     other = [t for t in tables if not t.startswith(tuple(prefixes))]
@@ -96,8 +122,10 @@ def check_role(role: str, cfg_path: str, prefixes) -> list[str]:
     if not own:
         problems.append(f"{role}: 前缀 {label} 下没有任何表（授权无从核对）")
 
+    db_level_write = bool(db_privs & WRITE_PRIVS)
+
     for t in own:
-        privs = grants.get(t, set())
+        privs = eff(t)
         if t in readonly_ok:
             if "SELECT" not in privs:
                 problems.append(f"{role}: 缺读权限 {t}（设计上应可读）")
@@ -105,13 +133,19 @@ def check_role(role: str, cfg_path: str, prefixes) -> list[str]:
         if not (privs & WRITE_PRIVS):
             problems.append(f"{role}: 缺写权限 {t}（现有: {', '.join(sorted(privs)) or '无'}）")
 
-    for t in other:
-        privs = grants.get(t, set())
-        if privs & WRITE_PRIVS:
-            problems.append(f"{role}: 越权写 {t}（不应持有写权限）")
+    if db_level_write:
+        # 库级写权限必然覆盖所有跨前缀表，"逐表越权写"的检查失去意义；
+        # 但代价必须显式说出来：前缀隔离已经放弃。
+        DB_LEVEL_ROLES.append(role)
+        print(f"[grants] {role}: 库级 DML 授权生效（{cfg.get('database')}.*），"
+              f"前缀隔离已放弃（可写任意前缀表），新表无需再补 GRANT")
+    else:
+        for t in other:
+            if eff(t) & WRITE_PRIVS:
+                problems.append(f"{role}: 越权写 {t}（不应持有写权限）")
 
-    writable = sum(1 for t in own if grants.get(t, set()) & WRITE_PRIVS)
-    readable = sum(1 for t in other if "SELECT" in grants.get(t, set()))
+    writable = sum(1 for t in own if eff(t) & WRITE_PRIVS)
+    readable = sum(1 for t in other if "SELECT" in eff(t))
     print(f"[grants] {role}: 本前缀 {writable}/{len(own)} 表可写；跨前缀只读 {readable} 表；共 {len(tables)} 表")
     return problems
 
@@ -138,7 +172,11 @@ def main() -> int:
             print(f"  - {p}")
         print("[grants] 修复方式：以 root 执行 scripts/dailylog_p2_util_scope.sql 或按前缀补 GRANT")
         return 1
-    print("[grants] 授权自检通过：前缀内可写、跨前缀只读")
+    if DB_LEVEL_ROLES:
+        print(f"[grants] 授权自检通过；库级授权角色：{', '.join(DB_LEVEL_ROLES)}"
+              f"（前缀隔离已放弃，跨前缀不再是只读）")
+    else:
+        print("[grants] 授权自检通过：前缀内可写、跨前缀只读")
     return 0
 
 
