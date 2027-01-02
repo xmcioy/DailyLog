@@ -5,6 +5,35 @@
 
 ---
 
+## 0.8.42（2027-01-02）
+
+**删除旧 triplog 存档（先备份后删）**
+
+0.8.41 下线后保留的两份存档，经确认已删除：
+
+| 路径 | 处理 |
+|---|---|
+| `~/project/triplog`（源码，152K，**无 .git**，没有版本历史兜底） | 已删除 |
+| `~/myapp/triplog`（运行目录，92K，含 `data/triplog.db` 原始数据） | 已删除 |
+
+删除前全量备份到 `~/myapp/backups/triplog-archive-20270102/`（276K）：
+
+- `project-triplog/` —— 源码整目录
+- `run-triplog/` —— 运行目录（含 `data/triplog.db`）
+- `triplog-20270102.sql` —— 完整 SQL dump（289 行）
+
+备份校验：`PRAGMA integrity_check` = `ok`，`24 trips / 188 days`，与迁移前一致。
+
+删除后复核：`dailylog` 库 `trip_` 表仍为 24 行程 / 188 天，`/trip/` 200、`/` 200、
+`/utility/` 302，三个服务正常。
+
+### 文档
+
+`docs/MYSQL.md` 9.4 同步更新：源库默认路径已不存在，重跑迁移必须显式传
+`--source-db`，示例改为指向归档备份路径（已实跑 `--dry-run` 验证可用）。
+
+---
+
 ## 0.8.41（2027-01-02）
 
 **旧 triplog 下线；补迁移文档**

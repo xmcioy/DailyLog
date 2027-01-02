@@ -197,12 +197,19 @@ python3 scripts/verify_db_migration.py ... --map items=shop_items --ignore-cols 
 旅游记录原为独立项目 triplog（自带 SQLite）。并入后数据进单库 `trip_` 四表，
 多了 `user_id` 列用于按账号归属。迁移脚本：`scripts/migrate_triplog.py`。
 
+> 2027-01-02（0.8.42）：旧项目两目录已删除，源库不再位于默认路径
+> `~/myapp/triplog/data/triplog.db`。归档备份在
+> `~/myapp/backups/triplog-archive-20270102/`（含 `run-triplog/data/triplog.db`
+> 与完整 SQL dump）。重跑迁移必须显式指定 `--source-db`。
+
 ```bash
 # 0. 先建表 + 授权（管理凭据 / 见第 3、4 章），否则脚本会报「目标表缺失」
 # 1. 体检：只统计不写库
-python3 scripts/migrate_triplog.py --dry-run
-# 2. 正式迁移（默认源库 ~/myapp/triplog/data/triplog.db，默认归属 xmcioy）
-python3 scripts/migrate_triplog.py
+python3 scripts/migrate_triplog.py --dry-run \
+    --source-db ~/myapp/backups/triplog-archive-20270102/run-triplog/data/triplog.db
+# 2. 正式迁移（默认归属 xmcioy）
+python3 scripts/migrate_triplog.py \
+    --source-db ~/myapp/backups/triplog-archive-20270102/run-triplog/data/triplog.db
 ```
 
 要点：
