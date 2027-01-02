@@ -69,6 +69,7 @@
 | `shared/db.py` | mysql / sqlite 双后端连接工厂、`?`→`%s` 占位符适配、行转字典、事务上下文、schema 补列 | 以 `utility/scripts/db_backend.py` 的成熟实现为基础，`scripts/db.py` 方言能力并入 |
 | `shared/config.py` | 统一读取三份配置 + 环境变量覆盖，对外只暴露 `Settings` | 原先三处各自 `json.load(open(...))` |
 | `shared/mcp_core.py` | JSON-RPC 2.0 分发、initialize、tools/list、tools/call、错误码与 id 透传、SSE、Bearer 钩子 | 原 `utility/scripts/mcp_server.py` 707 行协议段 + 购物侧 `handle()` 157 行 |
+| `shared/log.py` | 服务进程 stdout/stderr 行首时间戳（`StampedStream`，覆盖多行 traceback、幂等 install、线程安全），配合 supervisord 的 `stdout_logfile` 轮转 | 原先三个服务的日志行没有任何时间信息，只能靠堆栈里的仓库路径反推时代 |
 | `shared/deploy_common.sh` | 解释器解析、supervisorctl 判活、健康探针、JSON 字段取值、端口探测 | 两站 `deploy.sh` 各写一份且细节不同的三段 |
 
 **公共层的边界**：只放「两边都需要且行为必须一致」的东西。任何一侧特有的语义都不进公共层，

@@ -65,6 +65,7 @@ import version as version_info  # 版本号唯一来源：仓库根 VERSION 文�
 import shared.auth as auth            # 0.8.0 公共层：密码 / Cookie / 内部通道
 import shared.config as shared_config
 import shared.http as http_util
+import shared.log as log_util         # 0.8.37 公共层：日志行首时间戳
 import shared.mcp_core as mcp_core    # 0.8.0 公共层：MCP 协议层
 
 ROOT = Path(os.environ.get("SHOPLOG_ROOT", Path(__file__).resolve().parent.parent))
@@ -3151,6 +3152,7 @@ def wait_for_db(max_wait=90, interval=3):
 
 
 def main():
+    log_util.install()  # 日志行首加时间戳，便于区分当前运行与历史异常
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=(8786 if ROLE == "auth" else 8787))
     args = ap.parse_args()

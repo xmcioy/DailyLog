@@ -26,6 +26,7 @@
 """
 import argparse
 import base64
+import io
 import json
 import os
 import re
@@ -2350,6 +2351,57 @@ def run_mcp_suite(verbose):
     ok2, g2, f2, n2 = _run_subprocess(
         "mcp/stdio-e2e", [PY, str(SCRIPTS / "test_mcp.py")], ROOT, verbose)
     return (ok1 and ok2), g1 + g2, f1 + f2, f"protocol: {n1}; stdio-e2e: {n2}"
+
+
+# ---------------------------------------------------------------- 日志层
+@case("log_stamp")
+def test_log_stamp(s):
+    """shared/log：行首时间戳、同一行续写不重复加、空写不产前缀、install 幂等且可还原。
+
+    纯函数用例，不依赖 s（服务实例）；签名统一是为了跑在同一个套件循环里。
+    """
+    sys.path.insert(0, str(ROOT))
+    from shared.log import StampedStream, install, uninstall, _MARKER
+
+    buf = io.StringIO()
+    st = StampedStream(buf)
+    st.write("[auth] 第一行\n")
+    st.write("[auth] 续写无换行")
+    st.write("结束\n")
+    st.write("第二行\n")
+    out = buf.getvalue().splitlines()
+    assert len(out) == 3, out
+    pat = r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} "
+    for line in out:
+        assert re.match(pat, line), line
+    assert out[0].endswith("[auth] 第一行"), out[0]
+    assert out[1].endswith("[auth] 续写无换行结束"), out[1]
+    assert out[2].endswith("第二行"), out[2]
+
+    # 空写入不得凭空产生前缀或换行
+    st.write("")
+    assert buf.getvalue().count("\n") == 3
+
+    # 多行 traceback 每行都带时间戳（排查时代际切分依赖这一点）
+    buf2 = io.StringIO()
+    st2 = StampedStream(buf2)
+    st2.write("Traceback (most recent call last):\n  File \"a.py\", line 1\nValueError: x\n")
+    lines2 = buf2.getvalue().splitlines()
+    assert len(lines2) == 3 and all(re.match(pat, x) for x in lines2), lines2
+
+    # install 幂等 + uninstall 还原
+    orig_out, orig_err = sys.stdout, sys.stderr
+    try:
+        install()
+        install()
+        wrapped = sys.stdout
+        assert getattr(wrapped, _MARKER, False)
+        install()
+        assert sys.stdout is wrapped, "install 不应重复包装"
+        assert getattr(sys.stderr, _MARKER, False)
+    finally:
+        uninstall()
+    assert sys.stdout is orig_out and sys.stderr is orig_err
 
 
 def main():

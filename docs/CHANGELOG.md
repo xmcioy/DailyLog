@@ -5,6 +5,38 @@
 
 ---
 
+## 0.8.37（2027-01-02）
+
+**服务日志行首加时间戳：区分「当前运行」与「历史异常」**
+
+上一轮验收的遗留改进项。合并改名后，`logs/` 下的日志由 supervisord 捕获 stdout/stderr 写入并轮转（`stdout_logfile_maxbytes=50MB`、`backups=3`、`redirect_stderr=true`），轮转本身没问题，但**日志内容没有任何时间信息** —— 排查时只能靠堆栈里的仓库路径（旧仓 `ShoppingLog/` vs 现仓 `DailyLog/`）反推是哪个时代写的，无法按时间切分。
+
+### 变更
+
+- 新增 `shared/log.py`：`StampedStream` 透明包装 `sys.stdout` / `sys.stderr`，在**每个逻辑行起始处**插入 `YYYY-MM-DD HH:MM:SS ` 前缀。
+  - 覆盖 `print`、第三方库输出、以及未捕获异常的多行 traceback（一次 `write` 内含多个换行时，后续行同样加前缀）；
+  - 行内续写（无换行的多次 `write`）不重复加前缀；
+  - 空写入不产生前缀或额外换行；
+  - `install()` 幂等，线程安全（HTTP 多线程写同一流），其余属性经 `__getattr__` 转发给底层流。
+- `scripts/server.py`：`main()` 首行调用 `log_util.install()`，覆盖 `dailylog-auth` / `dailylog-shop` / `dailylog-util` 三角色。
+- `utility/auth_server.py`：`__main__` 首行调用 `shared_log.install()`。
+- 命令行工具（`dailylog_shop.py` 等）不受影响：包装只在服务进程入口安装，CLI 输出保持原样。
+- `scripts/run_tests.py`：新增 `log_stamp` 用例（前缀格式 / 行内续写 / 多行 traceback / 空写 / install 幂等 / uninstall 还原）。
+
+### 不改的部分
+
+- supervisord 侧的轮转参数不动（现有 50MB×3 已够用，问题只是缺时间戳）。
+- `scripts/mcp_server.py` 的 stdio 模式**不装**包装：那是 MCP 协议通道，任何多余输出都会破坏 JSON-RPC 帧。
+
+### 验证
+
+- `run_tests.py`：**247 通过 / 0 失败**（原 246 + 新增 `log_stamp`）
+- `utility/scripts/e2e_verify.py`：**58 / 58**
+- `deploy_all.sh`：联合健康检查全绿（`DEPLOY_ALL_OK`，部署时 VERSION 仍为 0.8.36，bump 由 pre-commit 完成）
+- 实机日志：重启后 `auth/logs/server.log`、`shop/logs/server.log` 新增行为 `2027-01-02 16:29:03 dailylog-auth v0.8.36 listening on 127.0.0.1:8786`，历史行保持无前缀，两代内容可直接按格式区分。
+
+---
+
 ## 0.8.36（2027-01-01）
 
 **补齐 0.8.35 遗漏的 9 处旧品牌（认证层当前架构描述）**

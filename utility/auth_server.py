@@ -46,7 +46,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # 仓库根：shared/
 import db_backend  # noqa: E402
-import shared.auth as shared_auth        # noqa: E402  0.8.0 公共层：Cookie / 内部通道
+import shared.auth as shared_auth        # 0.8.0 公共层：Cookie / 内部通道
+import shared.log as shared_log           # 0.8.37 公共层：日志行首时间戳        # noqa: E402  0.8.0 公共层：Cookie / 内部通道
 import shared.http as shared_http        # noqa: E402  0.8.0 公共层：响应 / 静态服务
 import shared.mcp_core as shared_mcp     # noqa: E402  0.8.0 公共层：MCP 协议层
 
@@ -1101,6 +1102,7 @@ class UtilityHTTPServer(ThreadingHTTPServer):
 
 
 if __name__ == "__main__":
+    shared_log.install()  # 日志行首加时间戳，便于区分当前运行与历史异常
     Path(DB_PATH).parent.mkdir(parents=True, exist_ok=True)
     wait_for_db()
     ensure_auth_tables()
