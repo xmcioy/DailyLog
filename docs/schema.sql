@@ -179,6 +179,10 @@ CREATE INDEX IF NOT EXISTS idx_mcp_apikeys_user ON user_mcp_apikeys(user_id);
 --
 -- 与购物 / 水电费的区别：行程是**个人**数据，按 user_id 归属（水电费是家庭共享）。
 -- 查询一律带 user_id 条件，跨用户不可见；管理员不做越权读取。
+--
+-- 方言约束（与 user_mcp_apikeys 同口径）：时间列必须写 DATETIME DEFAULT
+-- CURRENT_TIMESTAMP。不能沿用 triplog 原库的 TEXT DEFAULT (datetime('now','localtime'))：
+-- MySQL 的 TEXT 列不允许默认值，且 NOW() 属非确定性函数不能出现在 DEFAULT 表达式里。
 -- ============================================================================
 
 -- 行程主表
@@ -197,8 +201,8 @@ CREATE TABLE IF NOT EXISTS trip_trips (
     edit_url        VARCHAR(512),
     summary         TEXT,
     cover_image     VARCHAR(512),
-    created_at      TEXT NOT NULL DEFAULT (datetime('now','localtime')),
-    updated_at      TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+    created_at      DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at      DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE(user_id, source, source_trip_id)
 );
 CREATE INDEX IF NOT EXISTS idx_trip_trips_user_start ON trip_trips(user_id, start_date);
@@ -213,8 +217,8 @@ CREATE TABLE IF NOT EXISTS trip_days (
     title       VARCHAR(255),
     city        VARCHAR(128),
     note        TEXT,
-    created_at  TEXT NOT NULL DEFAULT (datetime('now','localtime')),
-    updated_at  TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+    created_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE(trip_id, day_index)
 );
 CREATE INDEX IF NOT EXISTS idx_trip_days_trip ON trip_days(trip_id, day_index);
@@ -235,8 +239,8 @@ CREATE TABLE IF NOT EXISTS trip_items (
     note        TEXT,
     cost        REAL,
     currency    VARCHAR(8) DEFAULT 'CNY',
-    created_at  TEXT NOT NULL DEFAULT (datetime('now','localtime')),
-    updated_at  TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+    created_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_trip_items_trip_day ON trip_items(trip_id, day_index, sort_order);
 CREATE INDEX IF NOT EXISTS idx_trip_items_day ON trip_items(day_id);
@@ -254,6 +258,6 @@ CREATE TABLE IF NOT EXISTS trip_attachments (
     mime        VARCHAR(128),
     size_bytes  INTEGER,
     note        TEXT,
-    created_at  TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+    created_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_trip_attachments_trip ON trip_attachments(trip_id);

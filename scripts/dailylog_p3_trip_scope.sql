@@ -36,5 +36,6 @@ PREPARE s FROM @sql; EXECUTE s; DEALLOCATE PREPARE s;
 SET @sql := CONCAT('GRANT SELECT, INSERT, UPDATE, DELETE ON `dailylog`.`trip_attachments` TO ''dailylog_shop''@''', @uhost, '''');
 PREPARE s FROM @sql; EXECUTE s; DEALLOCATE PREPARE s;
 
--- 复核：应看到 4 行 trip_ 表级授权
-SHOW GRANTS FOR 'dailylog_shop'@'%';
+-- 复核：应看到 4 行 trip_ 表级授权（账号 host 同样是查出来的，不能写死 '%'）
+SET @sql := CONCAT('SHOW GRANTS FOR ''dailylog_shop''@''', @uhost, '''');
+PREPARE s FROM @sql; EXECUTE s; DEALLOCATE PREPARE s;

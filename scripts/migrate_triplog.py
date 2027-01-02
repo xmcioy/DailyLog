@@ -42,6 +42,11 @@ for _p in (str(_REPO), str(_REPO / "scripts")):
         sys.path.insert(0, _p)
 
 DEFAULT_SOURCE = Path(os.path.expanduser("~")) / "myapp" / "triplog" / "data" / "triplog.db"
+# 生产运行目录：配置（config.local.json 的 db 段）在这里，不在仓库里。
+# 不指向它的话 shared_config 会回退到仓库根，engine 缺省成 sqlite，
+# 迁移就会安静地写进仓库里的空库，看起来"成功"其实没进 MySQL 单库。
+DEFAULT_RUN_ROOT = Path(os.path.expanduser("~")) / "myapp" / "dailylog" / "shop"
+
 TRIP_FIELDS = ("source", "source_trip_id", "title", "start_date", "end_date", "day_count",
                "route", "status", "source_url", "edit_url", "summary", "cover_image")
 DAY_FIELDS = ("day_index", "day_date", "title", "city", "note")
@@ -82,8 +87,20 @@ def main() -> int:
         print(f"ERROR: 源库不存在：{src_path}", file=sys.stderr)
         return 2
 
+    # 必须在 import db 之前定好运行目录：shared_config 在 import 期就把 ROOT 固化了。
+    if not os.environ.get("SHOPLOG_ROOT") and (DEFAULT_RUN_ROOT / "config.local.json").is_file():
+        os.environ["SHOPLOG_ROOT"] = str(DEFAULT_RUN_ROOT)
+
     import db          # 业务账号连接（trip_ 表已授权即可）
     import trips as trip_mod
+
+    engine, db_cfg = db.load_db_config()
+    print(f"[migrate-trip] 目标库 engine={engine} "
+          f"database={db_cfg.get('database')} "
+          f"{db_cfg.get('host') or ''}:{db_cfg.get('port') or ''}")
+    if engine != "mysql":
+        print("[migrate-trip] 警告：目标不是 MySQL，请确认 SHOPLOG_ROOT 指向生产运行目录",
+              file=sys.stderr)
 
     src = sqlite3.connect(str(src_path))
     src.row_factory = sqlite3.Row
@@ -102,10 +119,18 @@ def main() -> int:
     conn = db.connect()
     try:
         # 目标表必须先建好（docs/schema.sql → dailylog_migrate.py 用管理凭据执行）
+        # 两种后端的"表不存在"都是抛异常，不是返回空行，所以只能靠异常判断。
+        missing = []
         for t in trip_mod.REQUIRED_TABLES:
-            row = conn.execute(f"SELECT COUNT(*) AS c FROM {t}").fetchone()
-            if row is None:
-                raise RuntimeError(f"目标表缺失：{t}（先跑 scripts/dailylog_migrate.py）")
+            try:
+                conn.execute(f"SELECT COUNT(*) AS c FROM {t}").fetchone()
+            except Exception:
+                missing.append(t)
+        if missing:
+            raise RuntimeError(
+                f"目标表缺失：{','.join(missing)}。请先用管理凭据执行 "
+                f"scripts/dailylog_migrate.py 建表，再执行 "
+                f"scripts/dailylog_p3_trip_scope.sql 补授权。")
 
         uid = find_user_id(conn, args.username)
         if uid is None:

@@ -5,7 +5,51 @@
 
 ---
 
-## 0.8.38（2027-01-02）
+## 0.8.39（2027-01-02）
+
+**修 0.8.38 遗留的 MySQL 方言缺陷：`trip_` 四表在单库上建不出来**
+
+0.8.38 的 `trip_` DDL 是照搬 triplog 原 SQLite 库的写法：
+
+```sql
+created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+```
+
+在 SQLite 侧没问题，在 MySQL 侧是**两条独立的死路**：
+
+1. `TEXT` 列不允许带默认值（MySQL 8.0.13 起才允许表达式默认值，且仅限常量表达式）；
+2. `NOW()` 属非确定性函数，不允许出现在 `DEFAULT` 表达式里（`ERROR 1067 Invalid
+   default value`），`DATETIME` 列的当前时间只能写成 `DEFAULT CURRENT_TIMESTAMP`
+   这一特例语法。
+
+结果：`dailylog_migrate.py` 用管理凭据执行到第一张 `trip_trips` 就中断，
+后面三张表、七个索引全部不会创建，迁移脚本再报"目标表缺失"。
+
+### 修复
+
+- `docs/schema.sql`：`trip_` 四表的时间列统一改为
+  `DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP`，与 `user_mcp_apikeys` 同一口径
+  （该写法 SQLite 与 MySQL 都接受，不依赖任何方言函数）。
+- `scripts/dailylog_p3_trip_scope.sql`：复核语句原本写死 `SHOW GRANTS FOR
+  'dailylog_shop'@'%'`，而实际账号是 `@127.0.0.1`，执行到复核对必然 1141。
+  改为复用前面查出的 `@uhost`。授权动作本身是幂等的加法语义，可重复执行。
+- `scripts/migrate_triplog.py`：
+  - 未显式设置 `SHOPLOG_ROOT` 时默认指向生产运行目录 `~/myapp/dailylog/shop`。
+    原来会回退到仓库根，配置缺失导致 engine 缺省成 `sqlite`，迁移"成功"却写进了
+    仓库里的空库；现在开头就打印实际目标（engine / database / host:port），
+    非 MySQL 直接告警。
+  - 表存在性检查改为捕获异常。原来判断 `fetchone() is None`，而两种后端的
+    "表不存在"都是抛异常，这个分支永远进不去，报错信息指向不了真正的原因；
+    现在一次性列出全部缺失表并指明要执行的两个脚本。
+
+### 验证
+
+- `scripts/run_tests.py` 248 / 0 通过。
+- MySQL 侧用 `PREPARE` 做过语句级语法校验：7 条 `CREATE INDEX` 全部通过；
+  4 条 `CREATE TABLE` 因业务账号无 DDL 权限返回 1142（预期），需管理凭据实建。
+
+---
+
 
 **旅游记录（原独立项目 triplog）并入 DailyLog：第三个顶栏 Tab**
 
