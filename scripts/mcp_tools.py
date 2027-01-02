@@ -553,6 +553,31 @@ TOOLS = [
         },
     },
     {
+        "name": "trips_list",
+        "description": ("查询自己的旅游行程（按年份分组）。支持年份/状态/关键词过滤，"
+                        "按出发日期倒序；返回每条行程的天数、路线、明细条数。"),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "year": {"type": "string", "description": "出发年份，如 2026"},
+                "status": {"type": "string", "description": "状态精确匹配，如 已结束"},
+                "q": {"type": "string", "description": "关键词（匹配标题/路线/状态）"},
+                "limit": {"type": "integer", "description": "最多返回条数，默认 50，上限 200"},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "trip_get",
+        "description": "按 id 读取一次行程的完整按天时间线（每天标题/城市/备注/条目）与统计。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"id": {"type": "integer", "description": "行程 id（trips_list 返回的 id）"}},
+            "required": ["id"],
+            "additionalProperties": False,
+        },
+    },
+    {
         "name": "sync_site",
         "description": "重建展示站点数据文件 site/data.js。写入记录后服务端已自动重建，仅在怀疑数据未上线时手动补救。",
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
@@ -570,6 +595,85 @@ TOOLS = [
 # JSON-RPC / MCP
 # --------------------------------------------------------------------------
 
+# --------------------------------------------------------------------------
+# 旅游记录（0.8.38 整合 triplog）
+# --------------------------------------------------------------------------
+def t_trips_list(api, args):
+    """行程列表：按年份分组，支持年份/状态/关键词过滤。"""
+    d = api("GET", "/trips")
+    if d.get("ok") is False:
+        raise RuntimeError(d.get("error") or "读取行程失败")
+
+    year = (args.get("year") or "").strip()
+    status = (args.get("status") or "").strip()
+    q = (args.get("q") or "").strip().lower()
+    limit = int(args.get("limit") or 50)
+
+    out = []
+    for g in d.get("groups") or []:
+        if year and str(g.get("year")) != year:
+            continue
+        for t in g.get("items") or []:
+            if status and (t.get("status") or "") != status:
+                continue
+            if q:
+                blob = " ".join(str(t.get(k) or "") for k in
+                                ("title", "route", "status")).lower()
+                if q not in blob:
+                    continue
+            out.append({
+                "id": t.get("id"),
+                "title": t.get("title"),
+                "year": g.get("year"),
+                "span": t.get("span"),
+                "day_count": t.get("day_count"),
+                "route": t.get("route"),
+                "status": t.get("status"),
+                "item_count": t.get("item_count"),
+                "attachment_count": t.get("attachment_count"),
+            })
+            if len(out) >= limit:
+                return {"total": d.get("total"), "returned": len(out), "trips": out}
+    return {"total": d.get("total"), "returned": len(out), "trips": out}
+
+
+def t_trip_get(api, args):
+    """单个行程的完整时间线（按天 + 日内条目）。"""
+    try:
+        tid = int(args.get("id") or 0)
+    except (TypeError, ValueError):
+        tid = 0
+    if tid <= 0:
+        raise RuntimeError("id 必填，且必须是正整数行程 id（可先用 trips_list 查）")
+    d = api("GET", f"/trips/{tid}")
+    if d.get("ok") is False:
+        raise RuntimeError(d.get("error") or f"行程不存在：{tid}")
+
+    trip = d.get("trip") or {}
+    days = []
+    for day in d.get("days") or []:
+        days.append({
+            "day_index": day.get("day_index"),
+            "day_date": day.get("day_date"),
+            "title": day.get("title"),
+            "city": day.get("city"),
+            "note": day.get("note"),
+            "items": [
+                {k: it.get(k) for k in
+                 ("start_time", "item_type", "title", "place", "note", "cost", "currency")}
+                for it in (day.get("items") or [])
+            ],
+        })
+    return {
+        "trip": {k: trip.get(k) for k in
+                 ("id", "title", "start_date", "end_date", "day_count",
+                  "route", "status", "span", "summary", "source_url")},
+        "days": days,
+        "stats": d.get("stats") or {},
+        "attachments": d.get("attachments") or [],
+    }
+
+
 HANDLERS = {
     "whoami": t_whoami,
     "list_items": t_list_items,
@@ -582,6 +686,8 @@ HANDLERS = {
     "public_feed": t_public_feed,
     "stats": t_stats,
     "sync_site": t_sync_site,
+    "trips_list": t_trips_list,
+    "trip_get": t_trip_get,
 }
 
 

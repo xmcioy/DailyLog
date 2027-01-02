@@ -110,6 +110,8 @@ stdio 与 HTTP 两种接法都支持。HTTP 只需换 base URL，其余一致。
 | `public_feed` | 公开广场数据 |
 | `sync_site` | 手动重建 `site/data.js`（补救用） |
 | `stats` | 统计 |
+| `trips_list` | 旅游行程列表（`year` / `status` / `q` / `limit` 过滤，按年份分组） |
+| `trip_get` | 单个行程完整时间线（按天 + 日内条目 + 统计） |
 
 ### 4.2 账单组 —— `/utility/api/mcp`（10 个）
 

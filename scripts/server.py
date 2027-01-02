@@ -67,6 +67,7 @@ import shared.config as shared_config
 import shared.http as http_util
 import shared.log as log_util         # 0.8.37 公共层：日志行首时间戳
 import shared.mcp_core as mcp_core    # 0.8.0 公共层：MCP 协议层
+import trips as trip_mod              # 0.8.38 旅游记录（trip_ 前缀）
 
 ROOT = Path(os.environ.get("SHOPLOG_ROOT", Path(__file__).resolve().parent.parent))
 # 源码目录（与运行目录 ROOT 分离）：表结构定义文件在源码里，运行目录只有数据
@@ -1445,6 +1446,10 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, {"ok": True, "user": user["username"]}) if user else self._send(401, {"ok": False})
         elif path == "/api/me":
             self._handle_me()
+        elif path == "/api/trips":
+            self._handle_trips()
+        elif path.startswith("/api/trips/"):
+            self._handle_trip_detail(path[len("/api/trips/"):])
         elif path == "/api/items":
             self._handle_items()
         elif path == "/api/public":
@@ -1509,6 +1514,34 @@ class Handler(BaseHTTPRequestHandler):
             self.do_GET()
         finally:
             self._head_request = False
+
+    # ---------------- 旅游记录（0.8.38 整合 triplog） ----------------
+    # 行程是个人数据：一律按当前登录用户过滤，不存在的 id 与别人的 id 同样返回 404，
+    # 避免用「403 vs 404」的差异探测别人有哪些行程。
+    def _handle_trips(self):
+        user = get_user(self)
+        if not user:
+            return self._send(401, {"ok": False, "error": "未登录"})
+        conn = connect()
+        try:
+            self._send(200, trip_mod.api_trips(conn, int(user["id"])))
+        finally:
+            conn.close()
+
+    def _handle_trip_detail(self, raw):
+        if not raw.isdigit():
+            return self._send(400, {"ok": False, "error": "行程 id 必须是数字"})
+        user = get_user(self)
+        if not user:
+            return self._send(401, {"ok": False, "error": "未登录"})
+        conn = connect()
+        try:
+            data = trip_mod.api_trip_detail(conn, int(user["id"]), int(raw))
+        finally:
+            conn.close()
+        if data is None:
+            return self._send(404, {"ok": False, "error": f"行程不存在：{raw}"})
+        self._send(200, data)
 
     def _handle_me(self):
         user = get_user(self)

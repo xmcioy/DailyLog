@@ -1,5 +1,5 @@
 /* ============================================================================
- * site/uni-nav.js —— 全站统一顶栏（两个子系统共用这一份）
+ * site/uni-nav.js —— 全站统一顶栏（购物 / 水电费 / 旅游记录三个 Tab 共用这一份）
  *
  * 背景：ShoppingLog 与 UtilityLog 是同一个网站的两个 Tab，共用一套用户、一套
  * 登录态、一套 MCP 凭据。所以「Tab + 用户信息 + 设置 + 登录/退出」只该有**一条**
@@ -10,7 +10,8 @@
  *   个绝对路径加载，于是全站只有这一个文件需要维护。
  *
  * 行为约定（0.7.2）：
- *   1. 左侧站点名 + 两个 Tab；当前 Tab 按 location.pathname 高亮。
+ *   1. 左侧站点名 + 三个 Tab；当前 Tab 按 location.pathname 高亮
+ *      （/trip 优先判定，避免 /trip 被当成主站首页）。
  *   2. 右侧用户区来自 GET /api/me（同域 Cookie）。401 或任何请求失败一律按
  *      **未登录**渲染，绝不弹窗报错。
  *   3. 未登录只显示「登录」；登录页 / 注册页不显示用户区（否则会出现指向自身的
@@ -30,9 +31,12 @@
   if (window.__uniNavLoaded) return;
   window.__uniNavLoaded = true;
 
+  // 三个 Tab（0.8.38 起旅游记录并入）：窄屏用 short 文案，375px 宽度下三个中文
+  // 长标签会把用户区挤出可视区（uniNav 是 overflow:hidden，挤出去就点不到了）。
   var TABS = [
-    { key: "shop", label: "购物记录", href: "/" },
-    { key: "utility", label: "水电费", href: "/utility/" }
+    { key: "shop", label: "购物记录", short: "购物", href: "/" },
+    { key: "utility", label: "水电费", short: "水电", href: "/utility/" },
+    { key: "trip", label: "旅游记录", short: "旅游", href: "/trip/" }
   ];
 
   // 这两页本身就是未登录入口，右侧不渲染用户区
@@ -43,7 +47,9 @@
   }
 
   function currentKey() {
-    return path().indexOf("/utility") === 0 ? "utility" : "shop";
+    var p = path();
+    if (p.indexOf("/trip") === 0) return "trip";
+    return p.indexOf("/utility") === 0 ? "utility" : "shop";
   }
 
   function isAuthPage() {
@@ -187,8 +193,10 @@
 
     var tabs = el("div", "uni-tabs");
     var cur = currentKey();
+    var narrow = (window.innerWidth || 0) <= 600;
     TABS.forEach(function (t) {
-      var a = el("a", "uni-tab" + (t.key === cur ? " on" : ""), t.label);
+      var a = el("a", "uni-tab" + (t.key === cur ? " on" : ""),
+                 (narrow && t.short) ? t.short : t.label);
       a.href = t.href;
       a.setAttribute("data-tab", t.key);
       if (t.key === cur) a.setAttribute("aria-current", "page");

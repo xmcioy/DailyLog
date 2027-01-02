@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>旅游记录 · 全部行程</title>
+<style>
+  :root{
+    --bg:#f5f6f8; --panel:#ffffff; --ink:#17181a; --sub:#6b7280; --line:#e6e8ec;
+    --brand:#1f6feb; --brand-soft:#eaf1fe; --ok:#0f9d58; --warn:#b26a00; --shadow:0 1px 2px rgba(16,24,40,.06),0 8px 24px rgba(16,24,40,.06);
+    --radius:14px;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0}
+  body{
+    background:var(--bg); color:var(--ink);
+    font-family:-apple-system,BlinkMacSystemFont,"SF Pro SC","PingFang SC","Helvetica Neue",Arial,sans-serif;
+    font-size:15px; line-height:1.6; -webkit-font-smoothing:antialiased;
+  }
+  a{color:inherit;text-decoration:none}
+  .wrap{max-width:1080px;margin:0 auto;padding:0 20px 72px}
+  header.hero{
+    background:linear-gradient(135deg,#12305c 0%,#1f6feb 55%,#3fa9c9 100%);
+    color:#fff;padding:38px 20px 30px;margin-bottom:26px;
+  }
+  .hero-inner{max-width:1080px;margin:0 auto}
+  .hero h1{margin:0 0 6px;font-size:26px;letter-spacing:.4px;font-weight:650}
+  .hero p{margin:0;color:rgba(255,255,255,.82);font-size:14px}
+  .stats{display:flex;gap:10px;flex-wrap:wrap;margin-top:18px}
+  .stat{background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.22);padding:8px 14px;border-radius:10px;font-size:13px}
+  .stat b{font-size:17px;margin-right:4px}
+  h2.year{
+    display:flex;align-items:center;gap:10px;font-size:15px;color:var(--sub);
+    margin:30px 0 14px;font-weight:600;letter-spacing:.5px;
+  }
+  h2.year::after{content:"";flex:1;height:1px;background:var(--line)}
+  h2.year .count{font-weight:500;color:#9aa1ac;font-size:12px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:14px}
+  .card{
+    background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);
+    padding:18px 18px 14px;box-shadow:var(--shadow);display:flex;flex-direction:column;
+    transition:transform .16s ease,border-color .16s ease;
+  }
+  .card:hover{transform:translateY(-2px);border-color:#c9d4e6}
+  .card h3{margin:0 0 8px;font-size:16.5px;font-weight:620;line-height:1.35}
+  .meta{color:var(--sub);font-size:12.5px;display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px}
+  .dot{width:3px;height:3px;border-radius:50%;background:#c4c9d2}
+  .route{
+    color:#3d4450;font-size:13px;background:#f8f9fb;border:1px solid #eef0f4;border-radius:10px;
+    padding:9px 11px;margin:0 0 12px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;
+    overflow:hidden;min-height:54px;
+  }
+  .pill{font-size:11.5px;padding:2px 9px;border-radius:999px;border:1px solid var(--line);color:var(--sub);background:#fafbfc}
+  .pill.done{color:var(--ok);border-color:#c9ecd9;background:#f1fbf5}
+  .pill.plan{color:var(--warn);border-color:#f0dfc0;background:#fdf8ee}
+  .card-foot{display:flex;gap:14px;align-items:center;margin-top:auto;padding-top:10px;border-top:1px dashed var(--line);font-size:12.5px}
+  .card-foot a{color:var(--brand);font-weight:600}
+  .card-foot a.ghost{color:var(--sub);font-weight:500}
+  .card-foot a:hover{text-decoration:underline}
+  .empty,.loading{color:var(--sub);text-align:center;padding:60px 0;font-size:14px}
+  .err{background:#fff4f4;border:1px solid #f6d4d4;color:#a12626;padding:14px 16px;border-radius:12px;margin:20px 0;font-size:13.5px}
+  footer.site{color:#9aa1ac;font-size:12px;text-align:center;padding:36px 0 0}
+  @media (max-width:560px){
+    .hero h1{font-size:21px}
+    .grid{grid-template-columns:1fr}
+  }
+</style>
+</head>
+<body>
+<header class="hero">
+  <div class="hero-inner">
+    <h1>行程助手</h1>
+    <p>穷游行程助手历史行程归档 · 支持逐程生成行程报告</p>
+    <div class="stats" id="stats"><div class="stat">正在加载…</div></div>
+  </div>
+</header>
+
+<div class="wrap">
+  <div id="app"><div class="loading">加载中…</div></div>
+  <footer class="site">triplog · 数据来源：穷游行程助手导出</footer>
+</div>
+
+<script>
+// 主站是唯一登录入口：401 一律跳登录页并带回跳地址，不把 401 当业务错误展示
+function gotoLogin(){
+  location.href = '/login.html?next=' + encodeURIComponent(location.pathname + location.search);
+}
+
+const nf = (n) => new Intl.NumberFormat('zh-CN').format(n || 0);
+
+function escapeHtml(s){
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+function statusClass(s){
+  if (!s) return 'pill';
+  if (s.indexOf('结束') >= 0) return 'pill done';
+  if (s.indexOf('计划') >= 0 || s.indexOf('进行') >= 0) return 'pill plan';
+  return 'pill';
+}
+
+function cardHtml(t){
+  const route = t.route ? escapeHtml(t.route) : '暂无路线记录';
+  return `
+  <article class="card">
+    <h3>${escapeHtml(t.title)}</h3>
+    <div class="meta">
+      <span>${escapeHtml(t.span)}</span>
+      ${t.day_count ? '<span class="dot"></span><b style="font-weight:600">' + t.day_count + ' 天</b>' : ''}
+      ${t.status ? '<span class="dot"></span><span class="' + statusClass(t.status) + '">' + escapeHtml(t.status) + '</span>' : ''}
+    </div>
+    <p class="route">${route}</p>
+    <div class="card-foot">
+      <a href="/trip/trip.html?id=${t.id}">查看详情</a>
+      <a class="ghost" href="/trip/report.html?id=${t.id}">行程报告</a>
+      <span style="margin-left:auto;color:#9aa1ac">${t.item_count ? t.item_count + ' 条记录' : '待补明细'}</span>
+    </div>
+  </article>`;
+}
+
+async function boot(){
+  const app = document.getElementById('app');
+  try{
+    const res = await fetch('/api/trips', {cache:'no-store'});
+    if (res.status === 401) return gotoLogin();
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const data = await res.json();
+    const groups = data.groups || [];
+    const allTrips = groups.flatMap(g => g.items);
+    const days = allTrips.reduce((s, t) => s + (t.day_count || 0), 0);
+
+    document.getElementById('stats').innerHTML = `
+      <div class="stat"><b>${nf(data.total)}</b>次行程</div>
+      <div class="stat"><b>${nf(days)}</b>天在路上</div>
+      <div class="stat"><b>${nf(groups.filter(g => g.year !== '未填日期').length)}</b>个年份</div>`;
+
+    if (!allTrips.length){
+      app.innerHTML = '<div class="empty">这里还没有行程记录。</div>';
+      return;
+    }
+    app.innerHTML = groups.map(g => `
+      <h2 class="year">${escapeHtml(g.year)}<span class="count">${g.items.length} 次</span></h2>
+      <div class="grid">${g.items.map(cardHtml).join('')}</div>`).join('');
+  }catch(err){
+    app.innerHTML = '<div class="err">行程列表加载失败：' + escapeHtml(err.message) + '</div>';
+  }
+}
+boot();
+</script>
+<script src="/uni-nav.js"></script>
+</body>
+</html>

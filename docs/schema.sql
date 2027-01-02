@@ -173,3 +173,87 @@ CREATE TABLE IF NOT EXISTS user_mcp_apikeys (
 -- api_key 的唯一约束由列上的 UNIQUE 承担（MySQL 侧自动命名 uq_mcp_apikeys_key，
 -- SQLite 侧为 sqlite_autoindex），不要重复建同名索引，否则 MySQL 会多一个冗余唯一索引。
 CREATE INDEX IF NOT EXISTS idx_mcp_apikeys_user ON user_mcp_apikeys(user_id);
+
+-- ============================================================================
+-- 旅游记录（trip_ 前缀，0.8.38 起由独立项目 triplog 整合进来）
+--
+-- 与购物 / 水电费的区别：行程是**个人**数据，按 user_id 归属（水电费是家庭共享）。
+-- 查询一律带 user_id 条件，跨用户不可见；管理员不做越权读取。
+-- ============================================================================
+
+-- 行程主表
+CREATE TABLE IF NOT EXISTS trip_trips (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id         INTEGER NOT NULL,           -- 归属用户（user_users.id）
+    source          VARCHAR(32) NOT NULL DEFAULT 'qyer',
+    source_trip_id  VARCHAR(64) NOT NULL,
+    title           VARCHAR(255) NOT NULL,
+    start_date      VARCHAR(10),
+    end_date        VARCHAR(10),
+    day_count       INTEGER,
+    route           TEXT,
+    status          VARCHAR(32),
+    source_url      VARCHAR(512),
+    edit_url        VARCHAR(512),
+    summary         TEXT,
+    cover_image     VARCHAR(512),
+    created_at      TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+    updated_at      TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+    UNIQUE(user_id, source, source_trip_id)
+);
+CREATE INDEX IF NOT EXISTS idx_trip_trips_user_start ON trip_trips(user_id, start_date);
+CREATE INDEX IF NOT EXISTS idx_trip_trips_status ON trip_trips(status);
+
+-- 行程日（第 N 天）
+CREATE TABLE IF NOT EXISTS trip_days (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    trip_id     INTEGER NOT NULL REFERENCES trip_trips(id) ON DELETE CASCADE,
+    day_index   INTEGER NOT NULL,
+    day_date    VARCHAR(10),
+    title       VARCHAR(255),
+    city        VARCHAR(128),
+    note        TEXT,
+    created_at  TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+    updated_at  TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+    UNIQUE(trip_id, day_index)
+);
+CREATE INDEX IF NOT EXISTS idx_trip_days_trip ON trip_days(trip_id, day_index);
+
+-- 日内条目（时间 / 类型 / 标题 / 地点 / 经纬度 / 备注 / 费用）
+CREATE TABLE IF NOT EXISTS trip_items (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    trip_id     INTEGER NOT NULL REFERENCES trip_trips(id) ON DELETE CASCADE,
+    day_id      INTEGER REFERENCES trip_days(id) ON DELETE CASCADE,
+    day_index   INTEGER,
+    start_time  VARCHAR(8),
+    sort_order  INTEGER NOT NULL DEFAULT 0,
+    item_type   VARCHAR(32) NOT NULL DEFAULT 'place',
+    title       VARCHAR(255) NOT NULL,
+    place       VARCHAR(255),
+    lat         REAL,
+    lng         REAL,
+    note        TEXT,
+    cost        REAL,
+    currency    VARCHAR(8) DEFAULT 'CNY',
+    created_at  TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+    updated_at  TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_trip_items_trip_day ON trip_items(trip_id, day_index, sort_order);
+CREATE INDEX IF NOT EXISTS idx_trip_items_day ON trip_items(day_id);
+
+-- 行程附件（票据 / 截图 / PDF 等，文件本身落在运行目录）
+CREATE TABLE IF NOT EXISTS trip_attachments (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    trip_id     INTEGER NOT NULL REFERENCES trip_trips(id) ON DELETE CASCADE,
+    day_id      INTEGER REFERENCES trip_days(id) ON DELETE SET NULL,
+    item_id     INTEGER REFERENCES trip_items(id) ON DELETE SET NULL,
+    kind        VARCHAR(32) NOT NULL DEFAULT 'file',
+    title       VARCHAR(255),
+    file_path   VARCHAR(512),
+    url         VARCHAR(512),
+    mime        VARCHAR(128),
+    size_bytes  INTEGER,
+    note        TEXT,
+    created_at  TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_trip_attachments_trip ON trip_attachments(trip_id);

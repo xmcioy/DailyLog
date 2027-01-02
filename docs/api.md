@@ -24,6 +24,8 @@
 | GET | /api/version | 无 | 只返回版本号（网页右下角徽标 / deploy 校验用） |
 | GET | /api/auth-check | 可选 | 令牌有效性检查 |
 | GET | /api/me | 必选 | 当前用户信息 |
+| GET | /api/trips | 必选 | 旅游记录：当前用户的行程列表（按年份分组，含天数/明细数/附件数） |
+| GET | /api/trips/{id} | 必选 | 单个行程详情：按天时间线 + 条目 + 附件 + 统计；他人行程一律 404 |
 | GET | /api/items | 必选 | 当前用户全部记录 |
 | GET | /api/public | 无 | 公开广场：按商品名分组 + 分页（`page/size/q`，`flat=1` 返回原始行）；**只返回可共享字段** |
 | GET | /api/public-image | 无 | 公开广场图片出口（`?p=images/...`）；只流出属于公开记录的图片，其余 403/404 |
@@ -154,6 +156,25 @@
   "is_admin": 1, "created_at": "..."
 }
 ```
+
+### GET /api/trips（0.8.38 起）
+
+旅游记录（原独立项目 triplog 整合进来）的行程列表。
+
+- 鉴权：Cookie `dailylog_token` 或 Bearer API Key，未登录 401
+- **只返回当前登录用户自己的行程**（`trip_trips.user_id` 过滤），跨用户不可见
+- 结构：`{"total": 24, "groups": [{"year": "2026", "items": [...]}]}`
+- 每条含 `span`（`2026-05-01 ~ 2026-05-03 · 3 天`）、`day_count`、`item_count`、
+  `attachment_count`、`filled_days`；`year` 为空的归入「未填日期」并排在最后
+
+### GET /api/trips/{id}
+
+单个行程详情。
+
+- 非数字 id → 400；不存在**或不属于当前用户** → 404（不用 403，避免探测他人行程是否存在）
+- 返回 `{"trip": {...}, "days": [...], "attachments": [...], "stats": {...}}`
+- `days` 按 `day_count` 补足天数，没有条目的天 `placeholder=true`；`day_date` 缺省时
+  由 `start_date` 按天推算
 
 ### GET /api/items
 返回当前用户全部记录（含扩展表合并字段），按 `purchase_date DESC, id DESC` 排序。

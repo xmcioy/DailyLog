@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>旅游记录 · 行程详情</title>
+<style>
+  :root{
+    --bg:#f5f6f8; --panel:#fff; --ink:#17181a; --sub:#6b7280; --line:#e6e8ec;
+    --brand:#1f6feb; --brand-soft:#eaf1fe; --ok:#0f9d58;
+    --radius:14px; --shadow:0 1px 2px rgba(16,24,40,.06),0 8px 24px rgba(16,24,40,.06);
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);font-size:15px;line-height:1.65;
+    font-family:-apple-system,BlinkMacSystemFont,"SF Pro SC","PingFang SC","Helvetica Neue",Arial,sans-serif;
+    -webkit-font-smoothing:antialiased}
+  a{color:var(--brand);text-decoration:none}
+  a:hover{text-decoration:underline}
+  .topbar{background:#fff;border-bottom:1px solid var(--line);padding:12px 20px;display:flex;gap:16px;align-items:center;font-size:13px}
+  .topbar .grow{flex:1}
+  .btn{display:inline-block;border:1px solid var(--line);border-radius:9px;padding:6px 12px;font-size:12.5px;color:#333;background:#fff}
+  .btn.primary{background:var(--brand);border-color:var(--brand);color:#fff}
+  .wrap{max-width:900px;margin:0 auto;padding:26px 20px 80px}
+  .head{margin-bottom:24px}
+  .head h1{margin:0 0 8px;font-size:25px;font-weight:660;letter-spacing:.3px}
+  .head .meta{color:var(--sub);font-size:13px;display:flex;gap:9px;flex-wrap:wrap;align-items:center}
+  .dot{width:3px;height:3px;border-radius:50%;background:#c4c9d2}
+  .pill{font-size:11.5px;padding:2px 9px;border-radius:999px;border:1px solid var(--line);color:var(--sub);background:#fafbfc}
+  .pill.done{color:var(--ok);border-color:#c9ecd9;background:#f1fbf5}
+  .routebox{margin-top:14px;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px 14px;font-size:13.5px;color:#3d4450}
+  .routebox span.label{color:var(--sub);font-size:12px;margin-right:8px}
+  .day{position:relative;padding-left:74px;margin-bottom:20px}
+  .day::before{
+    content:"";position:absolute;left:31px;top:34px;bottom:-20px;width:2px;background:linear-gradient(#dfe3ea,#eef0f4);
+  }
+  .day:last-child::before{display:none}
+  .day-badge{
+    position:absolute;left:0;top:6px;width:64px;text-align:center;
+    background:var(--brand-soft);color:var(--brand);border:1px solid #d3e2fb;border-radius:10px;
+    padding:6px 0;font-size:12px;font-weight:600;line-height:1.25;
+  }
+  .day-badge small{display:block;font-weight:500;font-size:10.5px;color:#5b7ba6;letter-spacing:0}
+  .day-head{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap;margin-bottom:10px}
+  .day-head h2{margin:0;font-size:15.5px;font-weight:620}
+  .day-head .date{color:var(--sub);font-size:12.5px}
+  .panel{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);overflow:hidden}
+  .item{display:flex;gap:12px;padding:13px 16px;border-bottom:1px solid #f1f2f5}
+  .item:last-child{border-bottom:none}
+  .t{flex:0 0 52px;color:var(--brand);font-variant-numeric:tabular-nums;font-size:13px;font-weight:600;padding-top:1px}
+  .t.none{color:#b9bec7;font-weight:500}
+  .body{flex:1;min-width:0}
+  .body .title{font-size:14.5px;font-weight:600;margin-bottom:2px}
+  .body .line{color:var(--sub);font-size:12.5px;display:flex;gap:10px;flex-wrap:wrap}
+  .tag{font-size:11px;border:1px solid var(--line);border-radius:6px;padding:0 6px;color:#5b6472;background:#fafbfc}
+  .cost{margin-left:auto;color:#8a5a00;font-size:12.5px;white-space:nowrap;padding-top:1px}
+  .placeholder{
+    padding:16px;background:repeating-linear-gradient(45deg,#fbfcfd,#fbfcfd 10px,#f7f9fb 10px,#f7f9fb 20px);
+    border-radius:12px;color:var(--sub);font-size:13px;
+  }
+  .ph-grid{display:grid;grid-template-columns:58px 74px 1fr 120px;gap:8px;margin-top:10px;font-size:11.5px;color:#aab0ba}
+  .ph-grid div{border-bottom:1px dashed #e3e7ee;padding:6px 2px}
+  .loading,.err{padding:50px 0;text-align:center;color:var(--sub);font-size:14px}
+  .err{color:#a12626}
+  @media (max-width:560px){
+    .day{padding-left:0}
+    .day::before,.day-badge{display:none}
+    .day-head h2::before{content:attr(data-day) " · ";color:var(--brand)}
+  }
+</style>
+</head>
+<body>
+<div class="topbar">
+  <a href="/trip/">← 全部行程</a>
+  <div class="grow"></div>
+  <a class="btn" id="reportLink" href="#">行程报告</a>
+  <a class="btn" id="sourceLink" href="#" target="_blank" rel="noopener" style="display:none">穷游原页</a>
+</div>
+
+<div class="wrap" id="app"><div class="loading">加载中…</div></div>
+
+<script>
+// 主站是唯一登录入口：401 一律跳登录页并带回跳地址，不把 401 当业务错误展示
+function gotoLogin(){
+  location.href = '/login.html?next=' + encodeURIComponent(location.pathname + location.search);
+}
+
+function escapeHtml(s){
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+function tripIdFromPath(){
+  const m = location.pathname.match(/\/trip\/(\d+)/;
+  if (m) return m[1];
+  return new URLSearchParams(location.search).get('id');
+}
+function statusClass(s){
+  if (!s) return 'pill';
+  if (s.indexOf('结束') >= 0) return 'pill done';
+  return 'pill';
+}
+function itemHtml(it){
+  const type = it.item_type || 'place';
+  const lines = [];
+  if (it.place) lines.push('📍 ' + escapeHtml(it.place));
+  if (it.note) lines.push(escapeHtml(it.note));
+  if (it.lat != null && it.lng != null) lines.push(`<span style="color:#aab0ba">${(+it.lat).toFixed(4)}, ${(+it.lng).toFixed(4)}</span>`);
+  return `
+  <div class="item">
+    <div class="t ${it.start_time ? '' : 'none'}">${escapeHtml(it.start_time || '—')}</div>
+    <div class="body">
+      <div class="title">${escapeHtml(it.title)} <span class="tag">${escapeHtml(type)}</span></div>
+      <div class="line">${lines.join('<span class="dot"></span>')}</div>
+    </div>
+    ${it.cost != null ? `<div class="cost">${escapeHtml(String(it.cost))} ${escapeHtml(it.currency || '')}</div>` : ''}
+  </div>`;
+}
+function placeholderHtml(){
+  return `
+  <div class="placeholder">
+    这一天的明细还没有录入。可在 <code>trip_items</code> 中补充下面这些字段，页面会自动按时间排序渲染：
+    <div class="ph-grid">
+      <div>时间</div><div>类型</div><div>标题 / 地点</div><div>费用</div>
+      <div>09:00</div><div>place</div><div>地点名称</div><div>—</div>
+      <div>12:30</div><div>food</div><div>餐厅名称</div><div>—</div>
+    </div>
+  </div>`;
+}
+
+async function boot(){
+  const app = document.getElementById('app');
+  const id = tripIdFromPath();
+  if (!id){
+    app.innerHTML = '<div class="err">缺少行程 id，请从 <a href="/trip/">行程列表</a> 进入。</div>';
+    return;
+  }
+  document.getElementById('reportLink').href = `/trip/report.html?id=${id}`;
+  try{
+    const res = await fetch(`/api/trips/${id}`, {cache:'no-store'});
+    if (res.status === 401) return gotoLogin();
+    if (!res.ok) throw new Error(res.status === 404 ? '行程不存在' : 'HTTP ' + res.status);
+    const data = await res.json();
+    const trip = data.trip;
+    const stats = data.stats || {};
+    document.title = `${trip.title} · 行程详情`;
+
+    if (trip.source_url){
+      const s = document.getElementById('sourceLink');
+      s.href = trip.source_url; s.style.display = '';
+    }
+
+    const daysHtml = (data.days || []).map(d => `
+      <section class="day">
+        <div class="day-badge">Day ${d.day_index}<small>${escapeHtml(d.day_date || '待定').slice(5) || ''}</small></div>
+        <div class="day-head">
+          <h2 data-day="第 ${d.day_index} 天">${escapeHtml(d.title)}</h2>
+          ${d.day_date ? `<span class="date">${escapeHtml(d.day_date)}</span>` : ''}
+          ${d.city ? `<span class="date">· ${escapeHtml(d.city)}</span>` : ''}
+        </div>
+        <div class="panel">${d.items.length ? d.items.map(itemHtml).join('') : ''}</div>
+        ${d.placeholder ? placeholderHtml() : ''}
+      </section>`).join('');
+
+    app.innerHTML = `
+      <div class="head">
+        <h1>${escapeHtml(trip.title)}</h1>
+        <div class="meta">
+          <span>${escapeHtml(trip.span)}</span>
+          ${trip.status ? `<span class="dot"></span><span class="${statusClass(trip.status)}">${escapeHtml(trip.status)}</span>` : ''}
+          <span class="dot"></span><span>${stats.item_count || 0} 条明细</span>
+          <span class="dot"></span><span>${stats.attachment_count || 0} 个附件</span>
+        </div>
+        ${trip.route ? `<div class="routebox"><span class="label">路线</span>${escapeHtml(trip.route)}</div>` : ''}
+      </div>
+      ${daysHtml || '<div class="loading">该行程还没有按天结构，请先补充 day_count 或 trip_days。</div>'}`;
+  }catch(err){
+    app.innerHTML = '<div class="err">加载失败：' + escapeHtml(err.message) + '</div>';
+  }
+}
+boot();
+</script>
+<script src="/uni-nav.js"></script>
+</body>
+</html>

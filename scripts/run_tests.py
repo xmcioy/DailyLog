@@ -267,6 +267,73 @@ def t_mcp_version(s):
     assert_eq(d["result"]["serverInfo"]["version"], version.get_version(), "MCP serverInfo 版本")
 
 
+@case("旅游记录：鉴权 / 结构 / 用户隔离 / 非法 id")
+def t_trip_api(s):
+    """trip_ 表整合后的接口契约（0.8.38）。
+
+    覆盖：未登录 401、空库结构、非数字 id 400、不存在 404、
+    以及**跨用户不可见**（行程是个人数据，不是家庭共享数据）。
+    """
+    for p in ("/api/trips", "/api/trips/1"):
+        code, _ = s.get(p)
+        assert_eq(code, 401, f"{p} 未登录状态码")
+
+    tok_a = s.make_user("trip_owner_a", "Trip@12345")
+    tok_b = s.make_user("trip_owner_b", "Trip@12345")
+
+    code, d = s.get("/api/trips", token=tok_a)
+    assert_eq(code, 200, "/api/trips 状态码")
+    assert_eq(d.get("total"), 0, "空库 total 应为 0")
+    assert_eq(d.get("groups"), [], "空库分组应为空列表")
+
+    code, _ = s.get("/api/trips/abc", token=tok_a)
+    assert_eq(code, 400, "非数字 id 应 400")
+
+    code, _ = s.get("/api/trips/999999", token=tok_a)
+    assert_eq(code, 404, "不存在的行程应 404")
+
+    # 直连库插一条归 A 的行程（trip 侧没有写接口，测试必须自己造数据）
+    uid_a = s.sql("SELECT id FROM user_users WHERE username='trip_owner_a'")[0][0]
+    import sqlite3 as _sqlite3
+    con = _sqlite3.connect(str(s.app / "data" / "shopping.db"))
+    try:
+        con.execute(
+            "INSERT INTO trip_trips (user_id, source, source_trip_id, title, start_date,"
+            " end_date, day_count, route, status) VALUES (?,?,?,?,?,?,?,?,?)",
+            (uid_a, "qyer", "test-1", "测试行程", "2026-05-01", "2026-05-03", 3,
+             "上海 → 杭州", "已结束"),
+        )
+        con.commit()
+        trip_id = s.sql("SELECT id FROM trip_trips WHERE user_id=?", (uid_a,))[0][0]
+        con.execute(
+            "INSERT INTO trip_days (trip_id, day_index, day_date, title, city) "
+            "VALUES (?,?,?,?,?)", (trip_id, 1, "2026-05-01", "出发", "上海"),
+        )
+        con.commit()
+    finally:
+        con.close()
+
+    code, d = s.get("/api/trips", token=tok_a)
+    assert_eq(code, 200, "本人列表状态码")
+    assert_eq(d.get("total"), 1, "本人应看到 1 条行程")
+    assert_eq(d["groups"][0]["year"], "2026", "按年份分组")
+    assert_eq(d["groups"][0]["items"][0]["day_count"], 3, "天数")
+    assert_true("2026-05-01 ~ 2026-05-03" in (d["groups"][0]["items"][0]["span"] or ""),
+                "日期跨度文案")
+
+    code, d = s.get(f"/api/trips/{trip_id}", token=tok_a)
+    assert_eq(code, 200, "详情状态码")
+    assert_eq(d["trip"]["title"], "测试行程", "详情标题")
+    assert_eq(d["stats"]["day_count"], 3, "详情按 day_count 补齐 3 天")
+    assert_eq(d["days"][0]["title"], "出发", "第 1 天标题来自 trip_days")
+
+    # 别人的行程：不给 403，直接 404，避免探测存在性
+    code, d = s.get("/api/trips", token=tok_b)
+    assert_eq(d.get("total"), 0, "他人列表不应包含别人的行程")
+    code, d = s.get(f"/api/trips/{trip_id}", token=tok_b)
+    assert_eq(code, 404, "他人行程应 404")
+
+
 @case("未带 token 访问受保护接口应 401")
 def t_auth_required(s):
     for p in ("/api/items", "/api/me", "/api/settings", "/api/users"):

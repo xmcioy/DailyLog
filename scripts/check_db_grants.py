@@ -4,9 +4,12 @@
 背景
 ----
 0.8.10 起 DailyLog 用一个库 ``dailylog``，靠表前缀区分领域：
-``user_*``（身份/设置）、``shop_*``（购物）、``util_*``（水电费）。
-三个 MySQL 账号按前缀逐表授权，最小权限。新增表、改名或漏 GRANT
-时，业务不会立刻报错（首次访问才 1142），所以部署流程要主动核对。
+``user_*``（身份/设置）、``shop_*``（购物）、``util_*``（水电费）、
+``trip_*``（旅游记录）。三个 MySQL 账号按前缀逐表授权，最小权限。新增表、改名
+或漏 GRANT 时，业务不会立刻报错（首次访问才 1142），所以部署流程要主动核对。
+
+0.8.38：一个角色可以拥有**多个**前缀（旅游记录并入主站后由 dailylog_shop 负责
+``trip_*``），因此 ``check_role`` 收前缀元组，不再是单值。
 
 检查项
 ------
@@ -60,7 +63,7 @@ def parse_grants(rows) -> dict:
     return out
 
 
-def check_role(role: str, cfg_path: str, prefix: str) -> list[str]:
+def check_role(role: str, cfg_path: str, prefixes) -> list[str]:
     problems: list[str] = []
     if not os.path.exists(cfg_path):
         return [f"{role}: 配置不存在 {cfg_path}"]
@@ -86,11 +89,12 @@ def check_role(role: str, cfg_path: str, prefix: str) -> list[str]:
     finally:
         conn.close()
 
-    own = [t for t in tables if t.startswith(prefix)]
-    other = [t for t in tables if not t.startswith(prefix)]
+    own = [t for t in tables if t.startswith(tuple(prefixes))]
+    other = [t for t in tables if not t.startswith(tuple(prefixes))]
+    label = "/".join(prefixes)
     readonly_ok = READONLY_BY_DESIGN.get(role, set())
     if not own:
-        problems.append(f"{role}: 前缀 {prefix} 下没有任何表（授权无从核对）")
+        problems.append(f"{role}: 前缀 {label} 下没有任何表（授权无从核对）")
 
     for t in own:
         privs = grants.get(t, set())
@@ -116,16 +120,17 @@ def main() -> int:
     home = os.path.expanduser("~")
     base = os.environ.get("DAILYLOG_RUN_DIR") or os.path.join(home, "myapp", "dailylog")
     targets = [
-        ("auth", os.environ.get("DAILYLOG_AUTH_CFG") or os.path.join(base, "auth", "config.local.json"), "user_"),
-        ("shop", os.environ.get("DAILYLOG_SHOP_CFG") or os.path.join(base, "shop", "config.local.json"), "shop_"),
-        ("util", os.environ.get("DAILYLOG_UTIL_CFG") or os.path.join(base, "util", "db_config.json"), "util_"),
+        ("auth", os.environ.get("DAILYLOG_AUTH_CFG") or os.path.join(base, "auth", "config.local.json"), ("user_",)),
+        # 旅游记录（trip_）的 API 跑在主站进程里，归 shop 账号
+        ("shop", os.environ.get("DAILYLOG_SHOP_CFG") or os.path.join(base, "shop", "config.local.json"), ("shop_", "trip_")),
+        ("util", os.environ.get("DAILYLOG_UTIL_CFG") or os.path.join(base, "util", "db_config.json"), ("util_",)),
     ]
     only = set(sys.argv[1:]) if len(sys.argv) > 1 else None
     problems: list[str] = []
-    for role, path, prefix in targets:
+    for role, path, prefixes in targets:
         if only and role not in only:
             continue
-        problems.extend(check_role(role, path, prefix))
+        problems.extend(check_role(role, path, prefixes))
 
     if problems:
         print("[grants] 授权自检未通过：")

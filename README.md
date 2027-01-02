@@ -2,7 +2,7 @@
 
 **当前版本：见仓库根 `VERSION` 文件（唯一版本来源，不在文档里重复写死）**
 
-一个站点、多个大 Tab：**购物记录**（`/`）与**水电费**（`/utility/`），后续接入旅游记录。
+一个站点、三个大 Tab：**购物记录**（`/`）、**水电费**（`/utility/`）与**旅游记录**（`/trip/`）。
 三个后端进程、**一个数据库**，共用**同一套用户体系与同一个登录态** —— 同一个用户名密码登录一次，所有 Tab 都通。
 
 全站只有**一条顶栏**（`site/uni-nav.js`，绝对路径 `/uni-nav.js` 引入）：左侧站点名 + 各 Tab，
@@ -17,6 +17,7 @@ English: [README.en.md](README.en.md)
 |---|---|
 | `scripts/` `site/` | 购物记录后端与静态页面（`dailylog-shop`，8787） |
 | `utility/` | 水电费子系统（`dailylog-util`，8099），保留原 UtilityLog 的完整提交历史（`git log -- utility/`） |
+| `scripts/trips.py` `site/trip/` | 旅游记录（原独立项目 triplog）：行程列表/详情 API 与三个静态页，跑在主站进程内，表前缀 `trip_` |
 | `shared/` | 公共层：配置、DB 封装、鉴权、HTTP、部署工具函数（三进程共用同一份） |
 | `auth/` | 用户体系服务入口（`dailylog-auth`，8786） |
 | `scripts/server.py` | 唯一后端入口，按 `DAILYLOG_ROLE=all\|auth\|shop` 决定角色 |
@@ -27,11 +28,11 @@ English: [README.en.md](README.en.md)
 | 进程 | 端口 | 职责 | 库权限 |
 |---|---|---|---|
 | `dailylog-auth` | 8786 | 注册 / 登录 / 登出 / 会话校验 / 密码 / 用户管理 / API Key / 系统设置 | `user_*` 读写 |
-| `dailylog-shop` | 8787 | 商品 / 购买记录 / 公开广场 / 图片 / 扩展品类 / MCP | `shop_*` 读写，`user_*` 只读 |
+| `dailylog-shop` | 8787 | 商品 / 购买记录 / 公开广场 / 图片 / 扩展品类 / **旅游记录** / MCP | `shop_*` `trip_*` 读写，`user_*` 只读 |
 | `dailylog-util` | 8099 | 家庭 / 成员 / 水电气账单 / 阶梯 / 账单解析 / MCP | `util_*` 读写，`user_*` 只读 |
 
-单库 `dailylog`，用**表前缀**区分领域：`user_`（身份与设置）、`shop_`（购物）、`util_`（水电费），
-将来旅游用 `trip_`。三个 MySQL 账号按前缀逐表授权，最小权限；DDL 不经过业务账号，
+单库 `dailylog`，用**表前缀**区分领域：`user_`（身份与设置）、`shop_`（购物）、`util_`（水电费）、
+`trip_`（旅游记录）。三个 MySQL 账号按前缀逐表授权，最小权限；DDL 不经过业务账号，
 统一由管理凭据执行 `python3 scripts/dailylog_migrate.py --database dailylog`。
 
 为什么要拆三个进程而不是一个：**库权限隔离**（业务账号拿不到 `user_*` 写权限）、

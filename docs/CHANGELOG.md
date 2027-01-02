@@ -5,6 +5,84 @@
 
 ---
 
+## 0.8.38（2027-01-02）
+
+**旅游记录（原独立项目 triplog）并入 DailyLog：第三个顶栏 Tab**
+
+原 triplog 是独立站点（8087、自带 SQLite、无用户体系）。这次并入 DailyLog，
+遵循与购物 / 水电费完全一致的口径：**共用用户体系、共用设置页、共用 MCP 凭据、
+单库单前缀**。
+
+### 形态选择
+
+并入主站进程（`dailylog-shop`），而不是再起第四个服务。理由：trip 只有两个只读
+查询接口，为它单开进程、单开端口、单开配置，换不来隔离收益（没有长任务、没有
+独立权限域），却多一份部署面与故障面。进程仍是三个，Tab 变成三个。
+
+### 数据模型
+
+- `docs/schema.sql` 新增 `trip_` 前缀四张表：`trip_trips` / `trip_days` /
+  `trip_items` / `trip_attachments`，结构对齐原 triplog，**多一列 `user_id`**。
+- 归属模型与水电费不同：行程是**个人**数据，不是家庭共享数据。所有查询带
+  `user_id` 条件；查别人的行程返回 404（不用 403，避免探测存在性）。
+- `scripts/dailylog_p3_trip_scope.sql`：给 `dailylog_shop` 补 `trip_*` 四张表的
+  `SELECT/INSERT/UPDATE/DELETE`（业务账号是逐表授权，新前缀必须显式 GRANT；
+  仍不授 DDL，结构变更只走管理凭据）。
+
+### 后端
+
+- 新增 `scripts/trips.py`：`api_trips` / `api_trip_detail` / `api_stats`，纯业务查询，
+  方言无关（`?` 占位由 `shared.db` 翻译）。
+- `scripts/server.py`：`GET /api/trips`、`GET /api/trips/{id}`，鉴权沿用统一入口
+  （Cookie `dailylog_token` 或 Bearer API Key）。
+- `scripts/mcp_tools.py`：新增 `trips_list` / `trip_get` 两个工具，走主站 `/api/mcp`
+  同一套 apikey，进程内回环复用同一条鉴权链路。
+
+### 前端
+
+- `site/trip/{index,trip,report}.html`：三个页面从 triplog 迁入，改造成 `/trip/`
+  前缀 + `?id=` 参数，统一引入 `/uni-nav.js`；401 一律跳 `/login.html?next=...`，
+  不再把 401 当业务错误显示。
+- `site/uni-nav.js`：第三个 Tab「旅游记录」；`currentKey()` 先判 `/trip` 再判
+  `/utility`；≤600px 用短标签（购物/水电/旅游），避免三个中文长标签把用户区挤出
+  可视区（顶栏是 `overflow:hidden`，挤出去就点不到）。
+- 页面路由不需要改 nginx：`/trip/` 落在主站 root（`site/trip/index.html`），
+  与购物首页同一条静态规则。
+
+### 数据搬迁
+
+- 新增 `scripts/migrate_triplog.py`：SQLite（`~/myapp/triplog/data/triplog.db`）→
+  单库 `trip_` 表。按 `(user_id, source, source_trip_id)` 判重，已存在则更新；
+  行程日/条目/附件整段替换，重复导入不会累加。支持 `--dry-run` 与 `--username`
+  （历史行程归属账号，默认 `xmcioy`）。
+- 与 `dailylog_migrate.py` 分离：后者只做 DDL（需管理凭据），数据搬迁是 DML
+  （业务账号有权限），混在一起会让「建表」顺带碰历史数据。
+
+### 工具与自检
+
+- `scripts/check_db_grants.py`：`check_role` 改为接受**前缀元组**，`dailylog_shop`
+  同时负责 `shop_` 与 `trip_`；否则新前缀会被误判为「跨前缀越权写」。
+- `scripts/run_tests.py`：新增「旅游记录：鉴权 / 结构 / 用户隔离 / 非法 id」用例，
+  覆盖未登录 401、空库结构、非数字 id 400、不存在 404、跨用户不可见（列表 + 详情）。
+
+### 验证
+
+- `run_tests.py`：**248 通过 / 0 失败**（原 247 + 新增旅游记录用例）
+- `utility/scripts/e2e_verify.py`：**58 / 58**
+- `compileall`：通过
+
+### 尚待执行（需管理凭据）
+
+线上库的建表与授权还没执行：业务账号按设计没有 DDL 权限，管理口令不在仓库里。
+
+1. `python3 scripts/dailylog_migrate.py --database dailylog`（建 `trip_` 四张表）
+2. 用管理凭据执行 `scripts/dailylog_p3_trip_scope.sql`（补 GRANT）
+3. `python3 scripts/migrate_triplog.py`（历史行程 → `xmcioy`）
+
+三步跑完再下线旧的 `triplog` 进程与运行目录。
+
+---
+
 ## 0.8.37（2027-01-02）
 
 **服务日志行首加时间戳：区分「当前运行」与「历史异常」**
