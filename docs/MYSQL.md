@@ -192,6 +192,41 @@ python3 scripts/verify_db_migration.py ... --map items=shop_items --ignore-cols 
 补迁前先备份目标库：`mysqldump --single-transaction dailylog > backup.sql`。
 旧库确实要删时，保留 dump 至少一个发布周期，删除后确认 `SHOW DATABASES` 里没有残留。
 
+## 9.4 triplog（SQLite）→ `trip_` 表
+
+旅游记录原为独立项目 triplog（自带 SQLite）。并入后数据进单库 `trip_` 四表，
+多了 `user_id` 列用于按账号归属。迁移脚本：`scripts/migrate_triplog.py`。
+
+```bash
+# 0. 先建表 + 授权（管理凭据 / 见第 3、4 章），否则脚本会报「目标表缺失」
+# 1. 体检：只统计不写库
+python3 scripts/migrate_triplog.py --dry-run
+# 2. 正式迁移（默认源库 ~/myapp/triplog/data/triplog.db，默认归属 xmcioy）
+python3 scripts/migrate_triplog.py
+```
+
+要点：
+
+- **目标库靠 `SHOPLOG_ROOT` 定位**。脚本未显式设置时默认指向 `~/myapp/dailylog/shop`；
+  否则 `shared_config` 会回退到仓库根、engine 缺省成 `sqlite`，迁移「成功」却写进仓库空库。
+  脚本开头会打印 `engine=` / `database=`，先确认是 `mysql dailylog` 再继续。
+- **幂等**：按 `(user_id, source, source_trip_id)` 判重。已存在则更新主表字段，
+  行程日/条目/附件按"删旧插新"整段替换，重复执行行数不会增长。
+- **迁移完要重启** `dailylog-shop`。进程启动时 `DAILYLOG_SKIP_SCHEMA=1`，
+  不会因缺表失败；但 trip 路由是代码里新增的，不重启就是 404。
+
+迁移后核对（应看到 24 / 188 这类真实数字，而不是 0）。
+注意必须带 `SHOPLOG_ROOT`，否则 `db.connect()` 会连到仓库根的 SQLite 空库并报
+`no such table: user_users`：
+
+```bash
+SHOPLOG_ROOT=~/myapp/dailylog/shop python3 - <<'PY'
+import sys; sys.path.insert(0, 'scripts'); import db, trips
+conn = db.connect(); uid = conn.execute("SELECT id FROM user_users WHERE username='xmcioy'").fetchone()['id']
+print(trips.api_stats(conn, uid)); print(trips.api_trips(conn, uid)['total']); conn.close()
+PY
+```
+
 ## 10. 常见故障
 
 | 现象 | 原因 | 处理 |

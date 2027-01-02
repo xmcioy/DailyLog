@@ -5,6 +5,43 @@
 
 ---
 
+## 0.8.41（2027-01-02）
+
+**旧 triplog 下线；补迁移文档**
+
+旅游记录数据已完整迁入 `trip_` 表并验证通过，旧独立站点成为重复入口，本轮下线。
+全部动作都可回退，没有删除任何数据。
+
+### 下线内容
+
+| 对象 | 处理 | 回退 |
+|---|---|---|
+| supervisord `triplog`（8087） | `stop` → `.ini` 改名 `triplog.ini.disabled.20270102` → `reread`/`update`（进程组已移除） | 改回文件名 + `supervisorctl update` |
+| nginx `servers/triplog.conf`（8090） | 改名 `triplog.conf.disabled.20270102`，`nginx -t` 通过后 `reload` | 改回文件名 + `nginx -s reload` |
+
+下线前先确认过 `swtrip.mhyper.online` / `trip.mhyper.online` 均无 DNS 解析，
+即旧站点没有 Cloudflare Tunnel 入口，下线不影响任何外网访问。
+
+验证：8090 与 8087 均无响应、端口已释放；`/trip/` 200、`/` 200、`/utility/` 302（未登录跳登录）。
+
+### 保留的存档
+
+- `~/project/triplog`（源码）
+- `~/myapp/triplog`（运行目录，含 `data/triplog.db` 这份 SQLite 原始数据）
+
+两者都没动。确认新站长期无问题后再决定是否删除。
+
+### 文档
+
+`docs/MYSQL.md` 新增 9.4「triplog（SQLite）→ `trip_` 表」，写清三个易踩点：
+
+1. **目标库靠 `SHOPLOG_ROOT` 定位**。核对命令不带它就会连到仓库根的 SQLite 空库并报
+   `no such table: user_users`（本轮实测踩到并修正）。
+2. 迁移幂等，重复执行行数不增长。
+3. 迁移后必须重启 `dailylog-shop`，否则 trip 路由仍是 404（`SKIP_SCHEMA=1` 只保证缺表不影响启动）。
+
+---
+
 ## 0.8.40（2027-01-02）
 
 **旅游记录落地：trip_ 四表建成、24 条历史行程迁入、授权改为库级**
